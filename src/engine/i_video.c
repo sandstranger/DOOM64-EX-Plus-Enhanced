@@ -293,10 +293,10 @@ void I_InitScreen(void) {
 #else
     const bool useGLES2_0 = __atomic_load_n(&g_useGLES2_0, __ATOMIC_RELAXED);
     SDL_Log(useGLES2_0 ? "Legacy OpenGL ES 2.0 is using for rendering" :
-            "OpenGL ES 3.1 is using for rendering");
+            "OpenGL ES 3.2 is using for rendering");
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, useGLES2_0 ? 2 : 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,  0 );
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, useGLES2_0 ? 0 : 2);				
 #endif
 
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 0);
