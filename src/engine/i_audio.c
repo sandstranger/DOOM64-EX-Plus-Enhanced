@@ -95,13 +95,6 @@ int num_sfx;
 float min_dist = 1.0f;
 float max_dist = 15.0f;
 
-//
-// Mutex
-//
-static SDL_Mutex* lock = NULL;
-#define MUTEX_LOCK()    SDL_LockMutex(lock);
-#define MUTEX_UNLOCK()  SDL_UnlockMutex(lock);
-
 // 20120205 villsa - bool to determine if sequencer is ready or not
 static int seqready = 0;
 static int audio_shutting_down = 0;
@@ -110,11 +103,9 @@ static int audio_shutting_down = 0;
 // DEFINES
 //
 
-#define MIDI_CHANNELS   240
-#define MIDI_MESSAGE    0x07
-#define MIDI_END        0x2f
-#define MIDI_SET_TEMPO  0x51
-#define MIDI_SEQUENCER  0x7f
+// The sound effects playing, tracked by slot (I_GetMaxChannels): as many as the FMOD system for the sound effects had
+// channels before the music shared it
+#define MAX_SFX_SLOTS   92
 
 //
 // MIDI DATA DEFINITIONS
@@ -143,67 +134,6 @@ typedef struct {
     double      timediv;
 } song_t;
 
-//
-// SEQUENCER CHANNEL
-//
-// Active channels play sound or whatever
-// is being fed from the midi reader. This
-// is where communication between the audio
-// thread and the game could get dangerous
-// as they both need to access and modify
-// data. In order to avoid this, certain
-// properties have been divided up for
-// both the audio thread and game code only
-//
-
-typedef enum {
-    CHAN_STATE_READY = 0,
-    CHAN_STATE_PAUSED = 1,
-    CHAN_STATE_ENDED = 2,
-    MAXSTATETYPES
-} chanstate_e;
-
-typedef struct {
-    // these should never be modified unless
-    // they're initialized
-    song_t* song;
-    track_t* track;
-
-    // channel id for identifying an active channel
-    // used primarily by normal sounds
-    byte        id;
-
-    // these are both accessed by the
-    // audio thread and the game code
-    // and should lock and unlock
-    // the mutex whenever these need
-    // to be modified..
-    float       volume;
-    byte        pan;
-    sndsrc_t* origin;
-    int         depth;
-
-    // accessed by the audio thread only
-    byte        key;
-    byte        velocity;
-    byte* pos;
-    byte* jump;
-    int         tics;
-    int         nexttic;
-    int         lasttic;
-    int         starttic;
-    Uint32      starttime;
-    Uint32      curtime;
-    chanstate_e state;
-    int         paused;
-
-    // read by audio thread but only
-    // modified by game code
-    int         stop;
-    float       basevol;
-} channel_t;
-
-static channel_t playlist[MIDI_CHANNELS];   // channels active in sequencer
 
 //
 // DOOM SEQUENCER
@@ -215,30 +145,8 @@ static channel_t playlist[MIDI_CHANNELS];   // channels active in sequencer
 // by the audio thread.
 //
 
-typedef enum {
-    SEQ_SIGNAL_IDLE = 0,    // idles. does nothing
-    SEQ_SIGNAL_SHUTDOWN,        // signal the sequencer to shutdown, cleaning up anything in the process
-    SEQ_SIGNAL_READY,           // sequencer will read and play any midi track fed to it
-    SEQ_SIGNAL_RESET,
-    SEQ_SIGNAL_PAUSE,
-    SEQ_SIGNAL_RESUME,
-    SEQ_SIGNAL_STOPALL,
-    SEQ_SIGNAL_SETGAIN,         // signal the sequencer to update output gain
-    MAXSIGNALTYPES
-} seqsignal_e;
-
-typedef union {
-    sndsrc_t* valsrc;
-    int         valint;
-    float       valfloat;
-} seqmessage_t;
-
 typedef struct {
     int                     sfont_id; // 20120112 bkw: needs to be signed
-    SDL_Thread* thread;
-    int                   playtime;
-
-    int                   voices;
 
     // tweakable settings for the sequencer
     float                   musicvolume;
@@ -248,22 +156,62 @@ typedef struct {
     song_t* songs;
     int                     nsongs;
 
-    seqmessage_t            message[3];
-
-    // game code signals the sequencer to do stuff. game will
-    // wait (while loop) until the audio thread signals itself
-    // to be ready again
-    // MP2E 12102013 - Only change using Seq_SetStatus
-    seqsignal_e             signal;
-
-    // 20120316 villsa - gain property (tweakable)
+// 20120316 villsa - gain property (tweakable)
     float                   gain;
 } doomseq_t;
 
 static doomseq_t doomseq = { 0 };   // doom sequencer
 
-typedef void(*eventhandler)(doomseq_t*, channel_t*);
-typedef int(*signalhandler)(doomseq_t*);
+//
+// SOUND EFFECT SLOTS
+//
+// A sound effect's FMOD channel and source while it plays, so that S_UpdateSounds moves it with its source
+// (I_UpdateChannel), S_RemoveOrigin lets it go on where it is (I_RemoveSoundSource) and S_StopSound stops it
+// (FMOD_StopSound). A channel handle goes stale when its sound ends or is stolen: the slot is free then.
+//
+
+typedef struct {
+    FMOD_CHANNEL*   channel;
+    sndsrc_t*       origin;
+    int             sfx_id;
+    int             is3d;       // played in 3D (else 2D: centred, the source close by)
+} sfxslot_t;
+
+static sfxslot_t sfxslots[MAX_SFX_SLOTS];
+
+static int SfxSlot_IsPlaying(sfxslot_t* slot) {
+    FMOD_BOOL playing = 0;
+
+    if (!slot->channel) {
+        return 0;
+    }
+
+    if (FMOD_Channel_IsPlaying(slot->channel, &playing) != FMOD_OK || !playing) {
+        slot->channel = NULL;
+        slot->origin = NULL;
+        return 0;
+    }
+
+    return 1;
+}
+
+static void SfxSlots_Clear(void) {
+    dmemset(sfxslots, 0, sizeof(sfxslots));
+}
+
+// A sound effect's channel volume: its volume (0-255) and the sound effects volume
+static float SfxChannelVolume(int volume) {
+    float global_sfx_vol = (s_sfxvol.value >= 0 && s_sfxvol.value <= 255)
+        ? (float)s_sfxvol.value / 255.0f : 1.0f;
+    float final_volume = ((float)volume / 255.0f) * global_sfx_vol;
+
+    if (isnan(final_volume) || isinf(final_volume)) final_volume = 0.75f;
+    if (final_volume < 0.0f) final_volume = 0.0f;
+    if (final_volume > 1.0f) final_volume = 1.0f;
+
+    return final_volume;
+}
+
 
 static void FMOD_ERROR_CHECK(FMOD_RESULT result) {
     if (result != FMOD_OK && result != FMOD_ERR_INVALID_HANDLE) {
@@ -307,14 +255,6 @@ void Seq_SetGain(float db) {
 }
 
 //
-// Seq_SetConfig
-//
-
-static void Seq_SetConfig(doomseq_t* seq, char* setting, int value) {
-
-}
-
-//
 // Song_GetTimeDivision
 //
 
@@ -322,28 +262,6 @@ static double Song_GetTimeDivision(song_t* song) {
     return (double)song->tempo / (double)song->delta / 1000.0;
 }
 
-//
-// Seq_SetStatus
-//
-
-static void Seq_SetStatus(doomseq_t* seq, int status) {
-    MUTEX_LOCK()
-        seq->signal = status;
-    MUTEX_UNLOCK()
-}
-
-//
-// Seq_WaitOnSignal
-//
-
-/*static void Seq_WaitOnSignal(doomseq_t* seq)
-{
-    while(1)
-    {
-        if(seq->signal == SEQ_SIGNAL_READY)
-            break;
-    }
-}*/
 
 //
 // Chan_SetMusicVolume
@@ -352,8 +270,9 @@ static void Seq_SetStatus(doomseq_t* seq, int status) {
 //
 
 void Chan_SetMusicVolume(float volume) {
-    FMOD_ERROR_CHECK(FMOD_System_GetMasterChannelGroup(sound.fmod_studio_system_music, &sound.master_music));
-    FMOD_ERROR_CHECK(FMOD_ChannelGroup_SetVolume(sound.master_music, volume / 255.0f));
+    if (sound.master_music) {
+        FMOD_ERROR_CHECK(FMOD_ChannelGroup_SetVolume(sound.master_music, volume / 255.0f));
+    }
 }
 
 //
@@ -363,499 +282,12 @@ void Chan_SetMusicVolume(float volume) {
 //
 
 void Chan_SetSoundVolume(float volume) {
-    FMOD_ERROR_CHECK(FMOD_System_GetMasterChannelGroup(sound.fmod_studio_system, &sound.master));
-    FMOD_ERROR_CHECK(FMOD_ChannelGroup_SetVolume(sound.master, volume / 255.0f));
-}
-
-//
-// Chan_GetNextMidiByte
-//
-// Gets the next byte in a midi track
-//
-
-static byte Chan_GetNextMidiByte(channel_t* chan) {
-    if ((int)(chan->pos - chan->song->data) >= chan->song->length) {
-        I_Error("Chan_GetNextMidiByte: Unexpected end of track");
-    }
-
-    return *chan->pos++;
-}
-
-//
-// Chan_CheckTrackEnd
-//
-// Checks if the midi reader has reached the end
-//
-
-static int Chan_CheckTrackEnd(channel_t* chan) {
-    return ((int)(chan->pos - chan->song->data) >= chan->song->length);
-}
-
-//
-// Chan_GetNextTick
-//
-// Read the midi track to get the next delta time
-//
-
-static int Chan_GetNextTick(channel_t* chan) {
-    int tic;
-    int i;
-
-    tic = Chan_GetNextMidiByte(chan);
-    if (tic & 0x80) {
-        byte mb;
-
-        tic = tic & 0x7f;
-
-        //
-        // the N64 version loops infinitely but since the
-        // delta time can only be four bytes long, just loop
-        // for the remaining three bytes..
-        //
-        for (i = 0; i < 3; i++) {
-            mb = Chan_GetNextMidiByte(chan);
-            tic = (mb & 0x7f) + (tic << 7);
-
-            if (!(mb & 0x80)) {
-                break;
-            }
-        }
-    }
-
-    return (chan->starttic + (int)((double)tic * chan->song->timediv));
-}
-
-//
-// Song_ClearPlaylist
-//
-
-static void Song_ClearPlaylist(void) {
-    int i;
-
-    for (i = 0; i < MIDI_CHANNELS; i++) {
-        dmemset(&playlist[i], 0, sizeof(channel_t));
-
-        playlist[i].id = i;
-        playlist[i].state = CHAN_STATE_READY;
+    if (sound.master) {
+        FMOD_ERROR_CHECK(FMOD_ChannelGroup_SetVolume(sound.master, volume / 255.0f));
     }
 }
 
-//
-// Chan_RemoveTrackFromPlaylist
-//
 
-static int Chan_RemoveTrackFromPlaylist(doomseq_t* seq, channel_t* chan) {
-    if (!chan->song || !chan->track) {
-        return false;
-    }
-
-    chan->song = NULL;
-    chan->track = NULL;
-    chan->jump = NULL;
-    chan->tics = 0;
-    chan->nexttic = 0;
-    chan->lasttic = 0;
-    chan->starttic = 0;
-    chan->curtime = 0;
-    chan->starttime = 0;
-    chan->pos = 0;
-    chan->key = 0;
-    chan->velocity = 0;
-    chan->depth = 0;
-    chan->state = CHAN_STATE_ENDED;
-    chan->paused = false;
-    chan->stop = false;
-    chan->volume = 0.0f;
-    chan->basevol = 0.0f;
-    chan->pan = 0;
-    chan->origin = NULL;
-
-    seq->voices--;
-
-    return true;
-}
-
-//
-// Event_NoteOff
-//
-
-static void Event_NoteOff(doomseq_t* seq, channel_t* chan) {
-    chan->key = Chan_GetNextMidiByte(chan);
-    chan->velocity = 0;
-}
-
-//
-// Event_NoteOn
-//
-
-static void Event_NoteOn(doomseq_t* seq, channel_t* chan) {
-    chan->key = Chan_GetNextMidiByte(chan);
-    chan->velocity = Chan_GetNextMidiByte(chan);
-}
-
-//
-// Event_ControlChange
-//
-
-static void Event_ControlChange(doomseq_t* seq, channel_t* chan) {
-    int ctrl;
-    int val;
-
-    ctrl = Chan_GetNextMidiByte(chan);
-    val = Chan_GetNextMidiByte(chan);
-
-    if (ctrl == 0x07) {  // update volume
-        if (chan->song->type == 1) {
-            chan->volume = ((float)val * seq->musicvolume) / 127.0f;
-            //Chan_SetMusicVolume(seq, chan);
-        }
-        else {
-            chan->volume = ((float)val * chan->volume) / 127.0f;
-            //Chan_SetSoundVolume(seq, chan);
-        }
-    }
-}
-
-//
-// Event_ProgramChange
-//
-
-static void Event_ProgramChange(doomseq_t* seq, channel_t* chan) {
-    Chan_GetNextMidiByte(chan);
-}
-
-//
-// Event_ChannelPressure
-//
-
-static void Event_ChannelPressure(doomseq_t* seq, channel_t* chan) {
-    Chan_GetNextMidiByte(chan);
-}
-
-//
-// Event_PitchBend
-//
-
-static void Event_PitchBend(doomseq_t* seq, channel_t* chan) {
-    Chan_GetNextMidiByte(chan);
-    Chan_GetNextMidiByte(chan);
-}
-
-//
-// Event_Meta
-//
-
-static void Event_Meta(doomseq_t* seq, channel_t* chan) {
-    int meta;
-    int b;
-    int i;
-    char string[256];
-
-    meta = Chan_GetNextMidiByte(chan);
-
-    switch (meta) {
-        // mostly for debugging/logging
-    case MIDI_MESSAGE:
-        b = Chan_GetNextMidiByte(chan);
-        dmemset(string, 0, 256);
-
-        for (i = 0; i < b; i++) {
-            string[i] = Chan_GetNextMidiByte(chan);
-        }
-
-        string[b + 1] = '\n';
-        break;
-
-    case MIDI_END:
-        b = Chan_GetNextMidiByte(chan);
-        Chan_RemoveTrackFromPlaylist(seq, chan);
-        break;
-
-    case MIDI_SET_TEMPO:
-        b = Chan_GetNextMidiByte(chan);   // length
-
-        if (b != 3) {
-            return;
-        }
-
-        chan->song->tempo =
-            (Chan_GetNextMidiByte(chan) << 16) |
-            (Chan_GetNextMidiByte(chan) << 8) |
-            (Chan_GetNextMidiByte(chan) & 0xff);
-
-        if (chan->song->tempo == 0) {
-            return;
-        }
-
-        chan->song->timediv = Song_GetTimeDivision(chan->song);
-        chan->starttime = chan->curtime;
-        break;
-
-        // game-specific midi event
-    case MIDI_SEQUENCER:
-        b = Chan_GetNextMidiByte(chan);   // length
-        b = Chan_GetNextMidiByte(chan);   // manufacturer (should be 0)
-        if (!b) {
-            b = Chan_GetNextMidiByte(chan);
-            if (b == 0x23) {
-                // set jump position
-                chan->jump = chan->pos;
-            }
-            else if (b == 0x20) {
-                b = Chan_GetNextMidiByte(chan);
-                b = Chan_GetNextMidiByte(chan);
-
-                // goto jump position
-                if (chan->jump) {
-                    chan->pos = chan->jump;
-                }
-            }
-        }
-        break;
-
-    default:
-        break;
-    }
-}
-
-static const eventhandler seqeventlist[7] = {
-    Event_NoteOff,
-    Event_NoteOn,
-    NULL,
-    Event_ControlChange,
-    Event_ProgramChange,
-    Event_ChannelPressure,
-    Event_PitchBend
-};
-
-//
-// Signal_Idle
-//
-
-static int Signal_Idle(doomseq_t* seq) {
-    return 0;
-}
-
-//
-// Signal_Shutdown
-//
-
-static int Signal_Shutdown(doomseq_t* seq) {
-    return -1;
-}
-
-//
-// Signal_StopAll
-//
-
-static int Signal_StopAll(doomseq_t* seq) {
-    channel_t* c;
-    int i;
-
-    for (i = 0; i < MIDI_CHANNELS; i++) {
-        c = &playlist[i];
-
-        if (c->song) {
-            Chan_RemoveTrackFromPlaylist(seq, c);
-        }
-    }
-
-    Seq_SetStatus(seq, SEQ_SIGNAL_READY);
-    return 1;
-}
-
-//
-// Signal_Reset
-//
-
-static int Signal_Reset(doomseq_t* seq) {
-
-    Seq_SetStatus(seq, SEQ_SIGNAL_READY);
-    return 1;
-}
-
-//
-// Signal_Pause
-//
-// Pause all currently playing songs
-//
-
-static int Signal_Pause(doomseq_t* seq) {
-    Seq_SetStatus(seq, SEQ_SIGNAL_READY);
-    return 1;
-}
-
-//
-// Signal_Resume
-//
-// Resume all songs that were paused
-//
-
-static int Signal_Resume(doomseq_t* seq) {
-    Seq_SetStatus(seq, SEQ_SIGNAL_READY);
-    return 1;
-}
-
-static const signalhandler seqsignallist[MAXSIGNALTYPES] = {
-    Signal_Idle,
-    Signal_Shutdown,
-    NULL,
-    Signal_Reset,
-    Signal_Pause,
-    Signal_Resume,
-    Signal_StopAll
-};
-
-//
-// Chan_CheckState
-//
-
-static int Chan_CheckState(doomseq_t* seq, channel_t* chan) {
-    if (chan->state == CHAN_STATE_ENDED) {
-        return true;
-    }
-    else if (chan->state == CHAN_STATE_READY && chan->paused) {
-        chan->state = CHAN_STATE_PAUSED;
-        chan->lasttic = chan->nexttic - chan->tics;
-        return true;
-    }
-    else if (chan->state == CHAN_STATE_PAUSED) {
-        if (!chan->paused) {
-            chan->nexttic = chan->tics + chan->lasttic;
-            chan->state = CHAN_STATE_READY;
-        }
-        else {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-//
-// Chan_RunSong
-//
-// Main midi parsing routine
-//
-
-static void Chan_RunSong(doomseq_t* seq, channel_t* chan, int msecs) {
-    byte event;
-    byte c;
-    song_t* song;
-    byte channel;
-    track_t* track;
-
-    song = chan->song;
-    track = chan->track;
-
-    //
-    // get next tic
-    //
-    if (chan->starttime == 0) {
-        chan->starttime = msecs;
-    }
-
-    // villsa 12292013 - try to get precise timing to avoid de-syncs
-    chan->curtime = msecs;
-    chan->tics += ((chan->curtime - chan->starttime) - chan->tics);
-
-    if (Chan_CheckState(seq, chan)) {
-        return;
-    }
-
-    //
-    // keep parsing through midi track until
-    // the end is reached or until it reaches next
-    // delta time
-    //
-    while (chan->state != CHAN_STATE_ENDED) {
-        if (chan->song->type == 0) {
-            chan->volume = chan->basevol;
-            //Chan_SetSoundVolume(seq, chan);
-        }
-        else {
-            //Chan_SetMusicVolume(seq, chan);
-        }
-
-        //
-        // not ready to execute events yet
-        //
-        if (chan->tics < chan->nexttic) {
-            return;
-        }
-
-        chan->starttic = chan->nexttic;
-        c = Chan_GetNextMidiByte(chan);
-
-        if (c == 0xff) {
-            Event_Meta(seq, chan);
-        }
-        else {
-            eventhandler eventhandle;
-
-            event = (c >> 4) - 0x08;
-            channel = c & 0x0f;
-
-            if (event >= 0 && event < 7) {
-                //
-                // for music, use the generic midi channel
-                // but for sounds, use the assigned id
-                //
-                if (song->type >= 1) {
-                    track->channel = channel;
-                }
-                else {
-                    track->channel = chan->id;
-                }
-
-                eventhandle = seqeventlist[event];
-
-                if (eventhandle != NULL) {
-                    eventhandle(seq, chan);
-                }
-            }
-        }
-
-        //
-        // check for end of the track, otherwise get
-        // the next delta time
-        //
-        if (chan->state != CHAN_STATE_ENDED) {
-            if (Chan_CheckTrackEnd(chan)) {
-                chan->state = CHAN_STATE_ENDED;
-            }
-            else {
-                chan->nexttic = Chan_GetNextTick(chan);
-            }
-        }
-    }
-}
-
-//
-// Seq_RunSong
-//
-
-static void Seq_RunSong(doomseq_t* seq, int msecs) {
-    int i;
-    channel_t* chan;
-
-    seq->playtime = msecs;
-
-    for (i = 0; i < MIDI_CHANNELS; i++) {
-        chan = &playlist[i];
-
-        if (!chan->song) {
-            continue;
-        }
-
-        if (chan->stop) {
-            Chan_RemoveTrackFromPlaylist(seq, chan);
-        }
-        else {
-            Chan_RunSong(seq, chan, msecs);
-        }
-    }
-}
 
 //
 // Song_RegisterTracks
@@ -1163,74 +595,6 @@ static int Seq_RegisterSounds(void) {
 }
 
 //
-// Seq_Shutdown
-//
-
-static void Seq_Shutdown(doomseq_t* seq) {
-    //
-    // signal the sequencer to shut down
-    //
-    if(seq->thread) {
-        Seq_SetStatus(seq, SEQ_SIGNAL_SHUTDOWN);
-        SDL_WaitThread(seq->thread, NULL);
-        seq->thread = NULL;
-    }
-}
-
-//
-// Thread_PlayerHandler
-//
-// Main routine of the audio thread
-//
-
-static int SDLCALL Thread_PlayerHandler(void* param) {
-    doomseq_t* seq = (doomseq_t*)param;
-    long long start = SDL_GetTicks();
-    long long delay = 0;
-    int status;
-    long long count = 0;
-    signalhandler signal;
-
-    while (1) {
-
-        //
-        // check status of the sequencer
-        //
-        signal = seqsignallist[seq->signal];
-
-        if (signal) {
-            status = signal(seq);
-
-            if (status == 0) {
-                // villsa 12292013 - add a delay here so we don't
-                // thrash the loop while idling
-                SDL_Delay(1);
-                continue;
-            }
-
-            if (status == -1) {
-                return 1;
-            }
-        }
-
-        //
-        // play some songs
-        //
-        Seq_RunSong(seq, SDL_GetTicks() - start);
-        count++;
-
-        // try to avoid incremental time de-syncs
-        delay = count - (SDL_GetTicks() - start);
-
-        if (delay > 0) {
-            SDL_Delay(delay);
-        }
-    }
-
-    return 0;
-}
-
-//
 // I_InitSequencer
 //
 
@@ -1252,55 +616,24 @@ void I_InitSequencer(void) {
     audio_shutting_down = 0;
     I_Printf("Audio Engine: FMOD Studio by Firelight Technologies Pty Ltd.\n");
 
+    // One FMOD system (one mixer, one output stream) for the sound effects and the music, each in a channel group of
+    // its own. It was two systems, each with its mixer thread and output stream, and the sound effects' one had the
+    // profiler on (FMOD_INIT_PROFILE_ENABLE: a TCP server for FMOD Studio/Profiler on port 9264 and its statistics).
     FMOD_ERROR_CHECK(FMOD_System_Create(&sound.fmod_studio_system, FMOD_VERSION));
-    FMOD_ERROR_CHECK(FMOD_System_Create(&sound.fmod_studio_system_music, FMOD_VERSION));
+    FMOD_ERROR_CHECK(FMOD_System_Init(sound.fmod_studio_system, MAX_SFX_SLOTS + 36, FMOD_INIT_3D_RIGHTHANDED, NULL));
+    sound.fmod_studio_system_music = sound.fmod_studio_system;
 
-    FMOD_ERROR_CHECK(FMOD_System_Init(sound.fmod_studio_system, 92, FMOD_INIT_3D_RIGHTHANDED | FMOD_INIT_PROFILE_ENABLE, NULL));
-    FMOD_ERROR_CHECK(FMOD_System_Init(sound.fmod_studio_system_music, 128, FMOD_INIT_NORMAL, NULL));
-
-    FMOD_ERROR_CHECK(FMOD_System_GetMasterChannelGroup(sound.fmod_studio_system, &sound.master));
-    FMOD_ERROR_CHECK(FMOD_System_GetMasterChannelGroup(sound.fmod_studio_system_music, &sound.master_music));
-
-    //
-    // init mutex
-    //
-    lock = SDL_CreateMutex();
-    if (lock == NULL) {
-        CON_Warnf("I_InitSequencer: failed to create mutex");
-        return;
-    }
+    FMOD_ERROR_CHECK(FMOD_System_CreateChannelGroup(sound.fmod_studio_system, "sfx", &sound.master));
+    FMOD_ERROR_CHECK(FMOD_System_CreateChannelGroup(sound.fmod_studio_system, "music", &sound.master_music));
 
     dmemset(&doomseq, 0, sizeof(doomseq_t));
-
-    //
-    // init sequencer thread
-    //
-
-    // villsa 12292013 - I can't guarantee that this will resolve
-    // the issue of the titlemap/intermission/finale music to be
-    // off-sync when uncapped framerates are enabled but for some
-    // reason, calling SDL_GetTicks before initalizing the thread
-    // will reduce the chances of it happening
-    SDL_GetTicks();
-
-    doomseq.thread = SDL_CreateThread(Thread_PlayerHandler, "SynthPlayer", &doomseq);
-    if (doomseq.thread == NULL) {
-        CON_Warnf("I_InitSequencer: failed to create audio thread");
-        return;
-    }
-
-    //
-    // init settings
-    //
-    Seq_SetConfig(&doomseq, "synth.midi-channels", 0x10 + MIDI_CHANNELS);
-    Seq_SetConfig(&doomseq, "synth.polyphony", 128); // [Immorpher] high polyphony slows down the game
+    SfxSlots_Clear();
 
     //
     // set state
     //
     float gain = 1.0f;
 
-    Seq_SetStatus(&doomseq, SEQ_SIGNAL_READY);
     Seq_SetGain(gain);
 
     //
@@ -1308,7 +641,6 @@ void I_InitSequencer(void) {
     //
     if (!Seq_RegisterSongs(&doomseq)) {
         CON_Warnf("I_InitSequencer: Failed to register songs\n");
-        Seq_Shutdown(&doomseq);
         return;
     }
 
@@ -1317,7 +649,6 @@ void I_InitSequencer(void) {
     //
     if (!Seq_RegisterSounds()) {
         CON_Warnf("I_InitSequencer: Failed to register sounds\n");
-        Seq_Shutdown(&doomseq);
         return;
     }
 
@@ -1326,11 +657,8 @@ void I_InitSequencer(void) {
     //
     if (doomseq.sfont_id == -1) {
         CON_Warnf("I_InitSequencer: Failed to find soundfont file\n");
-        Seq_Shutdown(&doomseq);
         return;
     }
-
-    Song_ClearPlaylist();
 
     // 20120205 villsa - sequencer is now ready
     seqready = true;
@@ -1342,9 +670,6 @@ void I_Update(void) {
     if(sound.fmod_studio_system) {
         FMOD_ERROR_CHECK(FMOD_System_Update(sound.fmod_studio_system));
     }
-    if(sound.fmod_studio_system_music) {
-        FMOD_ERROR_CHECK(FMOD_System_Update(sound.fmod_studio_system_music));
-    }
 }
 
 //
@@ -1352,7 +677,7 @@ void I_Update(void) {
 //
 
 int I_GetMaxChannels(void) {
-    return MIDI_CHANNELS;
+    return MAX_SFX_SLOTS;
 }
 
 //
@@ -1360,7 +685,13 @@ int I_GetMaxChannels(void) {
 //
 
 int I_GetVoiceCount(void) {
-    return doomseq.voices;
+    int i, count = 0;
+
+    for (i = 0; i < MAX_SFX_SLOTS; i++) {
+        count += SfxSlot_IsPlaying(&sfxslots[i]);
+    }
+
+    return count;
 }
 
 //
@@ -1368,11 +699,11 @@ int I_GetVoiceCount(void) {
 //
 
 sndsrc_t* I_GetSoundSource(int c) {
-    if (playlist[c].song == NULL) {
+    if (c < 0 || c >= MAX_SFX_SLOTS || !SfxSlot_IsPlaying(&sfxslots[c])) {
         return NULL;
     }
 
-    return playlist[c].origin;
+    return sfxslots[c].origin;
 }
 
 //
@@ -1380,7 +711,10 @@ sndsrc_t* I_GetSoundSource(int c) {
 //
 
 void I_RemoveSoundSource(int c) {
-    playlist[c].origin = NULL;
+    // (the sound goes on where it is: its source is about to go)
+    if (c >= 0 && c < MAX_SFX_SLOTS) {
+        sfxslots[c].origin = NULL;
+    }
 }
 
 //
@@ -1388,18 +722,35 @@ void I_RemoveSoundSource(int c) {
 //
 
 void I_UpdateChannel(int c, int volume, int pan, fixed_t x, fixed_t y) {
-    channel_t* chan;
+    sfxslot_t* slot;
 
-    // FIXME: TODO
-    
-    //FMOD_VECTOR soundPosition = { x, y, 0.0f };  // Set the appropriate position in 3D space
-    //FMOD_Channel_Set3DAttributes(sound.fmod_studio_channel, &soundPosition, NULL);
+    if (audio_shutting_down || c < 0 || c >= MAX_SFX_SLOTS) {
+        return;
+    }
 
-    //FMOD_Channel_SetMode(sound.fmod_studio_channel, FMOD_3D_WORLDRELATIVE);
+    slot = &sfxslots[c];
+    if (!slot->origin || !SfxSlot_IsPlaying(slot)) {
+        return;
+    }
 
-    chan = &playlist[c];
-    chan->basevol = (float)volume;
-    chan->pan = (byte)(pan >> 1);
+    // as FMOD_StartSound set them up, from where the source is now
+    FMOD_ERROR_CHECK(FMOD_Channel_SetVolume(slot->channel, SfxChannelVolume(volume)));
+
+    if (slot->is3d) {
+        FMOD_VECTOR pos, vel;
+
+        pos.x = (float)x / FRACUNIT * INCHES_PER_METER;
+        pos.y = (float)((mobj_t*)slot->origin)->z / FRACUNIT * INCHES_PER_METER;
+        pos.z = (float)y / FRACUNIT * INCHES_PER_METER;
+
+        vel.x = 0.0f;
+        vel.y = 0.0f;
+        vel.z = 0.0f;
+
+        FMOD_ERROR_CHECK(FMOD_Channel_Set3DAttributes(slot->channel, &pos, &vel));
+    }
+
+    (void)pan;  // (a 2D sound effect with a source plays centred, as FMOD_StartSound starts it)
 }
 
 static void ShutdownSystem(FMOD_SYSTEM **system) {
@@ -1423,9 +774,6 @@ void I_ShutdownSound(void)
     audio_shutting_down = 1;
     seqready = 0;
 
-    // Terminate the legacy sequencer first.
-    Seq_Shutdown(&doomseq);
-
     // Stop every channel attached to each FMOD system before releasing the
     // sounds and systems. This is the lifetime barrier that the old code was
     // missing for normal SFX channels.
@@ -1446,8 +794,17 @@ void I_ShutdownSound(void)
         ReleaseSound(&sound.fmod_studio_sound[i]);
     }
 
+    SfxSlots_Clear();
+
+    // (the music shares the sound effects' system: released once, with its channel groups)
+    if (sound.master) {
+        FMOD_ERROR_CHECK(FMOD_ChannelGroup_Release(sound.master));
+    }
+    if (sound.master_music) {
+        FMOD_ERROR_CHECK(FMOD_ChannelGroup_Release(sound.master_music));
+    }
+    sound.fmod_studio_system_music = NULL;
     ShutdownSystem(&sound.fmod_studio_system);
-    ShutdownSystem(&sound.fmod_studio_system_music);
 
     sound.master = NULL;
     sound.master_music = NULL;
@@ -1482,12 +839,7 @@ void I_SetSoundVolume(float volume) {
 //
 
 void I_ResetSound(void) {
-
-    if (!seqready) {
-        return;
-    }
-
-    Seq_SetStatus(&doomseq, SEQ_SIGNAL_RESET);
+    // (S_ResetSound drops every source: I_RemoveSoundSource)
 }
 
 //
@@ -1495,12 +847,7 @@ void I_ResetSound(void) {
 //
 
 void I_PauseSound(void) {
-    if (!seqready) {
-        return;
-    }
-
-    // FIXME: incomplete ?
-    Seq_SetStatus(&doomseq, SEQ_SIGNAL_PAUSE);
+    // FIXME: incomplete ? (it signalled the old sequencer thread, which did nothing with it)
 }
 
 //
@@ -1508,12 +855,7 @@ void I_PauseSound(void) {
 //
 
 void I_ResumeSound(void) {
-    if (!seqready) {
-        return;
-    }
-
-    // FIXME: incomplete ?
-    Seq_SetStatus(&doomseq, SEQ_SIGNAL_RESUME);
+    // FIXME: incomplete ? (it signalled the old sequencer thread, which did nothing with it)
 }
 
 //
@@ -1531,7 +873,6 @@ void I_SetGain(float db) {
     if(sound.fmod_studio_channel_loop) {
         FMOD_ERROR_CHECK(FMOD_Channel_SetLowPassGain(sound.fmod_studio_channel_loop, db));
     }
-    Seq_SetStatus(&doomseq, SEQ_SIGNAL_SETGAIN);
 }
 
 //
@@ -1567,10 +908,9 @@ void I_UpdateListenerPosition(fixed_t player_world_x, fixed_t player_world_y_dep
 int FMOD_StartSound(int sfx_id, sndsrc_t* origin, int volume, int pan) {
     FMOD_CHANNEL* sfx_channel = NULL;
     FMOD_RESULT result;
-    float instance_vol;
-    float global_sfx_vol;
     float final_volume;
     int force_2d = 0;
+    int i;
 
     if (audio_shutting_down || !seqready || !sound.fmod_studio_system) {
         return -1;
@@ -1591,14 +931,7 @@ int FMOD_StartSound(int sfx_id, sndsrc_t* origin, int volume, int pan) {
         force_2d = (distance <= GAME_SFX_FORCED_FULL_VOL_UNITS_THRESHOLD);
     }
 
-    instance_vol = (float)volume / 255.0f;
-    global_sfx_vol = (s_sfxvol.value >= 0 && s_sfxvol.value <= 255)
-        ? (float)s_sfxvol.value / 255.0f : 1.0f;
-    final_volume = instance_vol * global_sfx_vol;
-
-    if (isnan(final_volume) || isinf(final_volume)) final_volume = 0.75f;
-    if (final_volume < 0.0f) final_volume = 0.0f;
-    if (final_volume > 1.0f) final_volume = 1.0f;
+    final_volume = SfxChannelVolume(volume);
 
     result = FMOD_System_PlaySound(
         sound.fmod_studio_system,
@@ -1640,6 +973,20 @@ int FMOD_StartSound(int sfx_id, sndsrc_t* origin, int volume, int pan) {
     }
 
     FMOD_ERROR_CHECK(FMOD_Channel_SetPaused(sfx_channel, false));
+
+    // a sound with a source is tracked, to follow it and to stop with it
+    if (origin) {
+        for (i = 0; i < MAX_SFX_SLOTS; i++) {
+            if (!SfxSlot_IsPlaying(&sfxslots[i])) {
+                sfxslots[i].channel = sfx_channel;
+                sfxslots[i].origin = origin;
+                sfxslots[i].sfx_id = sfx_id;
+                sfxslots[i].is3d = !force_2d;
+                break;
+            }
+        }
+    }
+
     return sfx_id;
 }
 
@@ -1728,8 +1075,22 @@ int FMOD_StartPlasmaLoop(int sfx_id, int volume) {
 }
 
 void FMOD_StopSound(sndsrc_t* origin, int sfx_id) {
-    // FIXME: TODO
-    // I_Printf("FIXME: FMOD_StopSound unimplemented\n");
+    int i;
+
+    // the sounds of that source (any source if none), that sound only unless sfx_id is 0
+    for (i = 0; i < MAX_SFX_SLOTS; i++) {
+        sfxslot_t* slot = &sfxslots[i];
+
+        if (!SfxSlot_IsPlaying(slot)) {
+            continue;
+        }
+        if ((origin && slot->origin != origin) || (sfx_id != 0 && slot->sfx_id != sfx_id)) {
+            continue;
+        }
+
+        StopChannel(&slot->channel);
+        slot->origin = NULL;
+    }
 }
 
 int FMOD_StartMusic(int mus_id) {
@@ -1770,6 +1131,9 @@ int FMOD_StartMusic(int mus_id) {
         if (result == FMOD_OK && currentMidiSound) {
             result = FMOD_System_PlaySound(sound.fmod_studio_system_music, currentMidiSound, 
                 sound.master_music, false, &sound.fmod_studio_channel_music);
+            if (result == FMOD_OK && sound.fmod_studio_channel_music) {
+                FMOD_ERROR_CHECK(FMOD_Channel_SetPriority(sound.fmod_studio_channel_music, 0));
+            }
             FMOD_ERROR_CHECK(result);
             if (result == FMOD_OK) {
                 FMOD_ERROR_CHECK(FMOD_Channel_SetVolume(sound.fmod_studio_channel_music, final_volume));
@@ -1808,6 +1172,9 @@ int FMOD_StartMusic(int mus_id) {
             FMOD_ERROR_CHECK(result);
             if (result == FMOD_OK && currentMidiSound) {
                 result = FMOD_System_PlaySound(sound.fmod_studio_system_music, currentMidiSound, sound.master_music, false, &sound.fmod_studio_channel_music);
+                if (result == FMOD_OK && sound.fmod_studio_channel_music) {
+                    FMOD_ERROR_CHECK(FMOD_Channel_SetPriority(sound.fmod_studio_channel_music, 0));
+                }
                 FMOD_ERROR_CHECK(result);
                 if (result == FMOD_OK) {
                     FMOD_ERROR_CHECK(FMOD_Channel_SetVolume(sound.fmod_studio_channel_music, final_volume));
@@ -1842,6 +1209,9 @@ int FMOD_StartMusic(int mus_id) {
                 FMOD_ERROR_CHECK(result);
                 if (result == FMOD_OK && currentMidiSound) {
                     result = FMOD_System_PlaySound(sound.fmod_studio_system_music, currentMidiSound, sound.master_music, false, &sound.fmod_studio_channel_music);
+                    if (result == FMOD_OK && sound.fmod_studio_channel_music) {
+                        FMOD_ERROR_CHECK(FMOD_Channel_SetPriority(sound.fmod_studio_channel_music, 0));
+                    }
                     FMOD_ERROR_CHECK(result);
                     if (result == FMOD_OK) {
                         FMOD_ERROR_CHECK(FMOD_Channel_SetVolume(sound.fmod_studio_channel_music, final_volume));
@@ -1906,6 +1276,9 @@ int FMOD_StartMusic(int mus_id) {
             if (result == FMOD_OK && stream) {
                 currentMidiSound = stream;
                 result = FMOD_System_PlaySound(sound.fmod_studio_system_music, stream, sound.master_music, false, &sound.fmod_studio_channel_music);
+                if (result == FMOD_OK && sound.fmod_studio_channel_music) {
+                    FMOD_ERROR_CHECK(FMOD_Channel_SetPriority(sound.fmod_studio_channel_music, 0));
+                }
                 FMOD_ERROR_CHECK(result);
                 if (result == FMOD_OK) {
                     FMOD_ERROR_CHECK(FMOD_Channel_SetVolume(sound.fmod_studio_channel_music, final_volume));
