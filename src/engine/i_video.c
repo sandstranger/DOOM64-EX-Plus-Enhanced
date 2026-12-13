@@ -114,6 +114,12 @@ __attribute__((used)) __attribute__((visibility("default")))
 void setUseGLES2_0State (const int useGLES2_0){    // (an int: JNA passes a java 'boolean' as a 32 bit int)
     __atomic_store_n(&g_useGLES2_0, useGLES2_0 != 0, __ATOMIC_RELAXED);
 }
+
+// Whether the OpenGL ES 2.0 path renders (the legacy gl4es): it keeps the PNG textures uncompressed, the OpenGL ES 3.2
+// one (NG-GL4ES) has them as ASTC (gl_astc.cpp)
+int I_VideoUsesGLES2_0(void) {
+    return __atomic_load_n(&g_useGLES2_0, __ATOMIC_RELAXED) ? 1 : 0;
+}
 #endif
 
 void GL_OnResize(int w, int h);

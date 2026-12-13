@@ -36,4 +36,10 @@ void V_RegisterCvars();
 extern float display_scale;
 extern int win_px_w, win_px_h;
 
+
+#ifdef ANDROID
+// Whether the OpenGL ES 2.0 path renders (the launcher's choice); else the OpenGL ES 3.2 one
+int I_VideoUsesGLES2_0(void);
+#endif
+
 #endif

@@ -43,6 +43,8 @@
 #include "g_actions.h"
 #include "dgl.h"
 #include "i_sectorcombiner.h"
+#include "gl_astc.h"
+#include "i_video.h"
 
 int ViewWindowX = 0;
 int ViewWindowY = 0;
@@ -714,4 +716,9 @@ void GL_Init(void) {
 
     // atsb: initialise the glue!!!
     I_SectorCombiner_Init();
+
+#ifdef DOOM64_ASTC
+    // the PNG textures as ASTC on the OpenGL ES 3.2 path, as they always were on the OpenGL ES 2.0 one
+    GL_AstcInit(I_VideoUsesGLES2_0());
+#endif
 }

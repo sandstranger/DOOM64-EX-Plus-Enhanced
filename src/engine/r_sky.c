@@ -34,6 +34,7 @@
 #include "z_zone.h"
 #define close _close
 #include "i_png.h"
+#include "gl_astc.h"
 #undef _close
 #include "gl_texture.h"
 #include "gl_draw.h"
@@ -370,24 +371,25 @@ static inline void R_NeutralizeShaders(void) {
 
 static GLuint gCloudAlphaTex = 0;
 static int gCloudAlphaForLump = -1;
+static float gCloudAlphaGamma = 0.0f;
 
+// The cloud picture with its luminance as alpha. Made from the lump's PNG as GL_BindGfxTexture(name, true) uploads
+// it, no longer read back from that texture: an ASTC texture (the OpenGL ES 3.2 path) has no texels to read back,
+// and NG-GL4ES gives it no size (GL_TEXTURE_WIDTH 0), which would leave the clouds without their alpha. Made again
+// when the gamma changes, as the picture is.
 static void R_BuildCloudAlphaTexture(int lumpNum)
 {
-    if (gCloudAlphaForLump == lumpNum && gCloudAlphaTex)
+    if (gCloudAlphaForLump == lumpNum && gCloudAlphaGamma == i_gamma.value && gCloudAlphaTex)
         return;
 
-    GLint w = 0, h = 0;
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
-    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
-    if (w <= 0 || h <= 0)
+    int w = 0, h = 0;
+    byte* src = I_PNGReadData(lumpNum, false, true, true, &w, &h, NULL, 0);
+    if (!src)
         return;
 
     size_t n = (size_t)w * (size_t)h * 4;
-    unsigned char* src = (unsigned char*)Z_Malloc(n, PU_STATIC, 0);
     unsigned char* dst = (unsigned char*)Z_Malloc(n, PU_STATIC, 0);
-    if (!src || !dst) { if (src) Z_Free(src); if (dst) Z_Free(dst); return; }
-
-    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, src);
+    if (!dst) { Z_Free(src); return; }
 
     for (int i = 0; i < w * h; ++i) {
         unsigned char r = src[i * 4 + 0];
@@ -405,6 +407,9 @@ static void R_BuildCloudAlphaTexture(int lumpNum)
         dglGenTextures(1, &gCloudAlphaTex);
     }
     dglBindTexture(GL_TEXTURE_2D, gCloudAlphaTex);
+#ifdef DOOM64_ASTC
+    if (!(GL_AstcActive() && GL_AstcUpload(dst, w, h, 4, GLASTC_GFX, 0, NULL)))
+#endif
     dglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, dst);
     dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)r_skyFilter.value == 0 ? GL_LINEAR : GL_NEAREST);
     dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)r_skyFilter.value == 0 ? GL_LINEAR : GL_NEAREST);
@@ -415,6 +420,7 @@ static void R_BuildCloudAlphaTexture(int lumpNum)
     Z_Free(dst);
 
     gCloudAlphaForLump = lumpNum;
+    gCloudAlphaGamma = i_gamma.value;
 }
 
 //

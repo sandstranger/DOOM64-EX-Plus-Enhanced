@@ -34,6 +34,7 @@ extern int g_psprite_scope;
 #include "r_main.h"
 #include "dgl.h"
 #include "i_sectorcombiner.h"
+#include "gl_astc.h"
 
 #define GL_MAX_TEX_UNITS    4
 
@@ -157,6 +158,62 @@ static CMD(ResetTextures) {
 }
 
 //
+// GL_UploadPNG
+// lump's PNG, as I_PNGReadData(lump, false, true, alpha, ..., palindex) decodes it, into the texture bound to
+// GL_TEXTURE_2D. On the OpenGL ES 3.2 path as ASTC (gl_astc.cpp): taken by source without decoding the PNG when it
+// was compressed before, else decoded, compressed - its transparency checked - and cached; a texture whose alpha
+// the encoder cannot keep goes up uncompressed. Else as it always did: RGBA8, RGB8 without alpha. False when the lump
+// is no PNG: nothing uploaded, width and height untouched.
+//
+
+static int GL_UploadPNG(int lump, int alpha, int palindex, int kind, int* width, int* height) {
+	byte* png;
+	int w = 0;
+	int h = 0;
+#ifdef DOOM64_ASTC
+	uint64_t key = 0;
+	int tryAstc = GL_AstcActive();
+
+	if (tryAstc && GL_AstcCacheOn()) {
+		glastc_info_t info;
+		int found;
+
+		key = GL_AstcSourceKey(I_PNGSourceKey(lump, alpha != 0, palindex), kind);
+		found = GL_AstcBySource(key, 1, &info);
+		if (found == 1) {
+			*width = info.width;
+			*height = info.height;
+			return 1;
+		}
+		if (found == 2) {
+			tryAstc = 0;	// (kept uncompressed: its alpha did not survive the encoder)
+		}
+	}
+#endif
+
+	png = I_PNGReadData(lump, false, true, alpha != 0, &w, &h, NULL, palindex);
+	if (!png) {
+		return 0;
+	}
+
+#ifdef DOOM64_ASTC
+	if (tryAstc && GL_AstcUpload(png, w, h, alpha ? 4 : 3, kind, key, NULL)) {
+		Z_Free(png);
+		*width = w;
+		*height = h;
+		return 1;
+	}
+#endif
+
+	dglTexImage2D(GL_TEXTURE_2D, 0, alpha ? GL_RGBA8 : GL_RGB8, w, h, 0, alpha ? GL_RGBA : GL_RGB,
+		GL_UNSIGNED_BYTE, png);
+	Z_Free(png);
+	*width = w;
+	*height = h;
+	return 1;
+}
+
+//
 // InitWorldTextures
 //
 
@@ -224,6 +281,22 @@ static void GL_WorldTexClassify(int texnum)
 	if (g_tex_is_masked[texnum] || g_tex_is_translucent[texnum])
 		return;
 
+#ifdef DOOM64_ASTC
+	// the class the texture's ASTC record keeps (its texture is taken by source too): its PNG is not decoded for it
+	if (GL_AstcCacheOn()) {
+		glastc_info_t info;
+
+		if (GL_AstcBySource(GL_AstcSourceKey(I_PNGSourceKey(t_start + texnum, true, palettetranslation[texnum]),
+			GLASTC_WORLD), 0, &info)) {
+			const int hasMid = (info.alphaClass & GLASTC_ALPHA_BETWEEN) != 0;
+			g_tex_is_translucent[texnum] = (unsigned char)hasMid;
+			g_tex_is_masked[texnum] = (unsigned char)(!hasMid &&
+				(info.alphaClass & (GLASTC_ALPHA_ZERO | GLASTC_ALPHA_FULL)) != 0);
+			return;
+		}
+	}
+#endif
+
 	int w = 0, h = 0;
 	byte* png = I_PNGReadData(t_start + texnum, false, true, true,
 		&w, &h, NULL, palettetranslation[texnum]);
@@ -280,7 +353,6 @@ int GL_WorldTextureIsMasked(int texnum)
 extern void I_SectorCombiner_Bind(int useTex, int w, int h);
 
 void GL_BindWorldTexture(int texnum, int* width, int* height) {
-	byte* png;
 	int w;
 	int h;
 
@@ -352,9 +424,10 @@ void GL_BindWorldTexture(int texnum, int* width, int* height) {
 		return;
 	}
 
-	png = I_PNGReadData(t_start + texnum, false, true, true,
-		&w, &h, NULL, palettetranslation[texnum]);
-	if (!png || w <= 0 || h <= 0 || w > 8192 || h > 8192) {
+	dglGenTextures(1, &textureptr[texnum][palettetranslation[texnum]]);
+	dglBindTexture(GL_TEXTURE_2D, textureptr[texnum][palettetranslation[texnum]]);
+	if (!GL_UploadPNG(t_start + texnum, true, palettetranslation[texnum], GLASTC_WORLD, &w, &h)) {
+		GL_UnloadTexture(&textureptr[texnum][palettetranslation[texnum]]);
 		GL_BindDummyTexture();
 		texturewidth[texnum] = textureheight[texnum] = 1;
 		if (width) {
@@ -363,19 +436,12 @@ void GL_BindWorldTexture(int texnum, int* width, int* height) {
 				*height = 1;
 			}
 		}
-		if (png) {
-			Z_Free(png);
-		}
 		curtexture = -1;
 		return;
 	}
-
-	dglGenTextures(1, &textureptr[texnum][palettetranslation[texnum]]);
-	dglBindTexture(GL_TEXTURE_2D, textureptr[texnum][palettetranslation[texnum]]);
 	I_ShaderSetUseTexture(1);
 	I_ShaderSetTextureSize(texturewidth[texnum], textureheight[texnum]);
 	APPLY_ALPHA_MODE_FOR_TEX(texnum);
-	dglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, png);
 
 	dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 	dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -393,8 +459,6 @@ void GL_BindWorldTexture(int texnum, int* width, int* height) {
 	if (height)
 		*height = h;
 
-	Z_Free(png);
-
 	if (devparm)
 		glBindCalls++;
 }
@@ -405,27 +469,6 @@ void GL_BindWorldTexture(int texnum, int* width, int* height) {
 
 void GL_SetNewPalette(int id, byte palID) {
 	palettetranslation[id] = palID;
-}
-
-//
-// SetTextureImage
-//
-
-static void SetTextureImage(byte* data, int bits, int* origwidth, int* origheight, int format, int type) {
-	dglTexImage2D(
-		GL_TEXTURE_2D,
-		0,
-		format,
-		*origwidth,
-		*origheight,
-		0,
-		type,
-		GL_UNSIGNED_BYTE,
-		data
-	);
-
-	GL_CheckFillMode();
-	GL_SetTextureFilter();
 }
 
 //
@@ -512,10 +555,8 @@ int GL_GetGfxIdForLump(int lump) {
 //
 
 int GL_BindGfxTexture(const char* name, int alpha) {
-	byte* png;
 	int lump;
-	int width, height;
-	int format, type;
+	int width = 0, height = 0;
 	int gfxid;
 
 	lump = W_CheckNumForName(name);
@@ -593,8 +634,6 @@ int GL_BindGfxTexture(const char* name, int alpha) {
 		return gfxid;
 	}
 
-	png = I_PNGReadData(lump, false, true, alpha, &width, &height, NULL, 0);
-
 	dglGenTextures(1, &gfxptr[gfxid]);
 	dglBindTexture(GL_TEXTURE_2D, gfxptr[gfxid]);
 	I_ShaderSetUseTexture(1);
@@ -606,16 +645,14 @@ int GL_BindGfxTexture(const char* name, int alpha) {
 	dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 	dglPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
-	format = alpha ? GL_RGBA8 : GL_RGB8;
-	type = alpha ? GL_RGBA : GL_RGB;
-
-	SetTextureImage(png, (alpha ? 4 : 3), &width, &height, format, type);
-	Z_Free(png);
-
-	gfxwidth[gfxid] = (int16_t)width;
-	gfxorigwidth[gfxid] = (int16_t)width;
-	gfxorigheight[gfxid] = (int16_t)height;
-	gfxheight[gfxid] = (int16_t)height;
+	if (GL_UploadPNG(lump, alpha, 0, GLASTC_GFX, &width, &height)) {
+		gfxwidth[gfxid] = (int16_t)width;
+		gfxorigwidth[gfxid] = (int16_t)width;
+		gfxorigheight[gfxid] = (int16_t)height;
+		gfxheight[gfxid] = (int16_t)height;
+	}
+	GL_CheckFillMode();
+	GL_SetTextureFilter();
 
 	if (alpha) {
 		GL_SetState(GLSTATE_BLEND, 1);
@@ -718,7 +755,6 @@ static void InitSpriteTextures(void) {
 // GL_BindSpriteTexture
 //
 void GL_BindSpriteTexture(int spritenum, int pal) {
-	byte* png;
 	int w, h;
 
 	if (r_fillmode.value <= 0)
@@ -769,8 +805,6 @@ void GL_BindSpriteTexture(int spritenum, int pal) {
 		return;
 	}
 
-	png = I_PNGReadData(s_start + spritenum, false, true, true, &w, &h, NULL, pal);
-
 	dglGenTextures(1, &spriteptr[spritenum][pal]);
 	dglBindTexture(GL_TEXTURE_2D, spriteptr[spritenum][pal]);
 	I_ShaderSetUseTexture(1);
@@ -786,8 +820,11 @@ void GL_BindSpriteTexture(int spritenum, int pal) {
 	dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-	SetTextureImage(png, 4, &w, &h, GL_RGBA8, GL_RGBA);
-	Z_Free(png);
+	w = spritewidth[spritenum];
+	h = spriteheight[spritenum];
+	GL_UploadPNG(s_start + spritenum, true, pal, GLASTC_SPRITE, &w, &h);
+	GL_CheckFillMode();
+	GL_SetTextureFilter();
 
 	GL_SetState(GLSTATE_BLEND, 1);
 	dglEnable(GL_ALPHA_TEST);

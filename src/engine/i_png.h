@@ -19,11 +19,16 @@
 #define __I_PNG_H__
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "doomtype.h"
 
 byte* I_PNGReadData(int lump, bool palette, bool nopack, bool alpha,
 	int* w, int* h, int* offset, int palindex);
+
+// The key of what I_PNGReadData(lump, false, true, alpha, ..., palindex) gives: the lump's bytes, the palette lumps a
+// palette swap reads, the gamma and the flags. The ASTC textures are recorded by source under it (gl_astc.cpp).
+uint64_t I_PNGSourceKey(int lump, bool alpha, int palindex);
 
 byte* I_PNGCreate(int width, int height, byte* data, int* size);
 

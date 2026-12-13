@@ -160,7 +160,20 @@ SET(SOURCES ${SOURCE_DIR}/i_system.c
 if (NOT ANDROID)
     add_executable(${PROJECT_NAME} ${SOURCES})
 else ()
-    add_library(${PROJECT_NAME} SHARED ${SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/src/glad/glad.c)
+    # (C++: the ASTC textures, gl_astc.cpp and gl_texturecache.cpp)
+    enable_language(CXX)
+    add_library(${PROJECT_NAME} SHARED ${SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/src/glad/glad.c
+        ${SOURCE_DIR}/gl_astc.cpp ${SOURCE_DIR}/gl_texturecache.cpp)
+endif ()
+
+if (ANDROID)
+    # The PNG textures as ASTC on the OpenGL ES 3.2 path: the app's astc-encoder wrapper (app/src/main/jni/astcencsources)
+    if (NOT TARGET astctex)
+        message(FATAL_ERROR "${PROJECT_NAME}: the app's astctex target (app/src/main/jni/astcencsources) is needed")
+    endif ()
+    set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE DOOM64_ASTC=1)
+    target_link_libraries(${PROJECT_NAME} PRIVATE astctex)
 endif ()
 
 if (NOT ANDROID)

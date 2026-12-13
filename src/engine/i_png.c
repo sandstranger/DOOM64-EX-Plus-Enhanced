@@ -507,6 +507,72 @@ byte* I_PNGReadData(int lump, bool palette, bool nopack, bool alpha,
 }
 
 //
+// I_PNGKeyBytes
+//
+
+static uint64_t I_PNGKeyBytes(uint64_t hash, const void* data, size_t size) {
+    const byte* bytes = (const byte*)data;
+    size_t i;
+
+    for (i = 0; i < size; i++) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static uint64_t I_PNGKeyLump(uint64_t hash, int lump) {
+    const int length = W_LumpLength(lump);
+    byte* data = (byte*)W_CacheLumpNum(lump, PU_STATIC);
+
+    hash = I_PNGKeyBytes(hash, &length, sizeof(length));
+    hash = I_PNGKeyBytes(hash, data, (size_t)length);
+    Z_Free(data);
+    return hash;
+}
+
+//
+// I_PNGSourceKey
+// FNV-1a over what I_PNGReadData(lump, false, true, alpha, ..., palindex) reads: the lump, the palette lumps of a
+// palette swap (under both names it may look one up, a 4 bit PNG's and an 8 bit one's, made the same way), the gamma
+// and the flags. Hashing the lump costs far less than decoding it.
+//
+
+uint64_t I_PNGSourceKey(int lump, bool alpha, int palindex) {
+    uint64_t hash = 14695981039346656037ULL;
+    const int flags[3] = { alpha ? 1 : 0, palindex, usingGL ? 1 : 0 };
+    const float gamma = i_gamma.value;
+
+    hash = I_PNGKeyLump(hash, lump);
+    if (palindex) {
+        char name[9];
+        char palname[16];
+        int pallump;
+
+        dmemset(palname, 0, sizeof(palname));
+        dstrncpy(name, lumpinfo[lump].name, 8);
+        name[8] = 0;
+        SDL_snprintf(palname, 9, "P%s", name);
+        pallump = W_CheckNumForName(palname);
+        if (pallump != -1) {
+            hash = I_PNGKeyLump(hash, pallump);
+        }
+
+        dmemset(palname, 0, sizeof(palname));
+        sprintf(palname, "PAL");
+        dstrncpy(palname + 3, lumpinfo[lump].name, 4);
+        sprintf(palname + 7, "%i", palindex);
+        pallump = W_CheckNumForName(palname);
+        if (pallump != -1) {
+            hash = I_PNGKeyLump(hash, pallump);
+        }
+    }
+    hash = I_PNGKeyBytes(hash, flags, sizeof(flags));
+    hash = I_PNGKeyBytes(hash, &gamma, sizeof(gamma));
+    return hash;
+}
+
+//
 // I_PNGWriteFunc
 //
 
