@@ -40,6 +40,7 @@
 #include <math.h>
 
 #include "dgl_gles.h"
+#include "gl_passtrace.h"
 
 #ifndef GL_NUM_EXTENSIONS
 #define GL_NUM_EXTENSIONS 0x821D
@@ -1505,6 +1506,7 @@ void I_GLES_EndFrame(void) {
             glDiscardFramebufferEXT(GL_FRAMEBUFFER, 1, &depth);
     }
     g_frame_open = false;
+    GL_PassTraceEndFrame();	// (right before the swap: the frame's last pass ends there)
 }
 
 //

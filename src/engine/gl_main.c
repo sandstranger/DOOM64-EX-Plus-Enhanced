@@ -45,6 +45,9 @@
 #include "i_sectorcombiner.h"
 #include "gl_astc.h"
 #include "i_video.h"
+#ifdef ANDROID
+#include "gl_passtrace.h"
+#endif
 
 int ViewWindowX = 0;
 int ViewWindowY = 0;
@@ -638,6 +641,13 @@ void GL_OnResize(int w, int h) {
     checkortho = 0;
 }
 
+#ifdef ANDROID
+// the pass tracer's settings (gl_passtrace.h): "passtrace N", "passtrace_angle 0|1", "anglecounters N"
+static CMD(PassTrace) {
+    GL_PassTraceCommand((const char*)(intptr_t)data, param[0]);
+}
+#endif
+
 //
 // GL_Init
 //
@@ -731,6 +741,11 @@ void GL_Init(void) {
     usingGL = true;
 
     G_AddCommand("dumpglext", CMD_DumpGLExtensions, 0);
+#ifdef ANDROID
+    G_AddCommand("passtrace", CMD_PassTrace, (int64_t)(intptr_t)"passtrace");
+    G_AddCommand("passtrace_angle", CMD_PassTrace, (int64_t)(intptr_t)"passtrace_angle");
+    G_AddCommand("anglecounters", CMD_PassTrace, (int64_t)(intptr_t)"anglecounters");
+#endif
 
     // atsb: initialise the glue!!!
     I_SectorCombiner_Init();

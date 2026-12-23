@@ -28,6 +28,7 @@
 #include "AngleShaderCache.h"
 #include "SwappyController.h"
 #include "dgl_gles.h"
+#include "gl_passtrace.h"
 #endif
 
 #ifdef SDL_PLATFORM_WIN32
@@ -433,6 +434,7 @@ void I_InitScreen(void) {
         return;
     }
     gladWasLoaded = true;
+    GL_PassTraceContextReady();	// (a trace that is on hooks glad's new entry points at once)
     /* The OpenGL ES 2.0 mode stays a strict OpenGL ES 2.0 renderer even when the
        driver hands out a newer context. */
     const int requiredGLESVersion = g_useGLES2_0 ? 2 : 3;

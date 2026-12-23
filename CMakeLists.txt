@@ -162,7 +162,7 @@ if (NOT ANDROID)
 else ()
     # (C++: the ASTC textures, gl_astc.cpp and gl_texturecache.cpp)
     enable_language(CXX)
-    list(APPEND SOURCES ${SOURCE_DIR}/dgl_gles.c)
+    list(APPEND SOURCES ${SOURCE_DIR}/dgl_gles.c ${SOURCE_DIR}/gl_passtrace.cpp)
     add_library(${PROJECT_NAME} SHARED ${SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/src/glad/glad.c
         ${SOURCE_DIR}/gl_astc.cpp ${SOURCE_DIR}/gl_texturecache.cpp)
 endif ()
