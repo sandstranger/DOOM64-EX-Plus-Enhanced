@@ -83,7 +83,13 @@ CVAR_CMD(v_maxfps, 500) {
 CVAR(v_fullscreen, 0);
 CVAR_EXTERNAL(m_menumouse);
 CVAR_CMD(v_vsync, 1) {
+#ifdef ANDROID
+    // Swappy paces every frame (SwappySwapBuffers, the launcher's target frame rate): the swap interval stays 1,
+    // whatever vsync is set to (0 let the surface present at once, past Swappy's pacing)
+    SDL_GL_SetSwapInterval(1);
+#else
     SDL_GL_SetSwapInterval((int)v_vsync.value);
+#endif
 }
 
 float display_scale = 1.0f;
@@ -430,7 +436,11 @@ void I_InitScreen(void) {
         if (f != 0) display_scale = f;
     }
 
+#ifdef ANDROID
+    SDL_GL_SetSwapInterval(1);	// (Swappy's pacing, whatever vsync is set to: see v_vsync)
+#else
     SDL_GL_SetSwapInterval((int)v_vsync.value);
+#endif
     glViewport(0, 0, win_px_w, win_px_h);
     glScissor(0, 0, win_px_w, win_px_h);
     glClearColor(0.f, 0.f, 0.f, 1.f);
