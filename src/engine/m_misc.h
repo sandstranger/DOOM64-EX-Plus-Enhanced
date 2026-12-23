@@ -59,6 +59,13 @@ boolean M_WriteTextFile(char* filepath, char* source, int length);
 
 void M_ScreenShot(void);
 void M_CaptureThumbnail(void);
+#ifdef ANDROID
+boolean M_ThumbnailCapturing(void);	// this frame is the next save's thumbnail: no menus over it
+void M_ThumbnailFrameEnd(void);		// its end, right after its swap
+void M_PollThumbnail(void);			// takes the picture once the GPU is done with it
+#else
+#define M_ThumbnailCapturing() false
+#endif
 int M_CacheThumbNail(byte** data);
 void M_LoadDefaults(void);
 void M_SaveDefaults(void);

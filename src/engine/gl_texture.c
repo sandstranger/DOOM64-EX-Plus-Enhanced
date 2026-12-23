@@ -878,6 +878,8 @@ dtexture GL_ScreenToTexture(void) {
 		0
 	);
 
+	// the screen's own pixels: the wipes draw the texture's video_width x video_height corner (past the window, a
+	// copy reads nothing defined and only costs bandwidth)
 	dglCopyTexSubImage2D(
 		GL_TEXTURE_2D,
 		0,
@@ -885,8 +887,8 @@ dtexture GL_ScreenToTexture(void) {
 		0,
 		0,
 		0,
-		width,
-		height
+		video_width,
+		video_height
 	);
 
 	return id;

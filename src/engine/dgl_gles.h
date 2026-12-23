@@ -4,7 +4,7 @@
 #include "gl_main.h"
 
 /*
- * The Android loader is generated for OpenGL ES 3.0. It deliberately does
+ * The Android loader is generated for OpenGL ES 3.2. It deliberately does
  * not contain desktop-only ARB/EXT function-pointer types, although the
  * shared DGL extension loader still needs those declarations for the
  * Android GL4ES compatibility path.
@@ -278,21 +278,27 @@ extern "C" {
 #endif
 
 /*
- * Native OpenGL ES 2.0/3.0 renderer (Android), see dgl_gles.c.
+ * Native OpenGL ES 3.2 renderer (Android), see dgl_gles.c.
  *
  * Fixed-function state (matrices, texture environment, alpha test, fog) lives on
  * the CPU. Every draw selects a program compiled for exactly the state it needs,
  * uploads only the uniforms that changed and streams its geometry through ring
  * buffers.
  */
-boolean I_GLES_Initialize(int featureLevel);
+boolean I_GLES_Initialize(void);
 void I_GLES_Shutdown(void);
 boolean I_GLES_IsActive(void);
-int I_GLES_FeatureLevel(void);
 const GLubyte* I_GLES_GetString(GLenum name);
 
 /* Tile-based GPUs: call right before every buffer swap. */
 void I_GLES_EndFrame(void);
+
+/* The frame read back without a wait (the save thumbnails): asked during a frame, read at its end (I_GLES_EndFrame);
+   the RGBA pixels, bottom row first, once the GPU is done (wait: until it is), NULL before that; valid until
+   I_GLES_ReleaseFrameRead */
+void I_GLES_RequestFrameRead(GLsizei width, GLsizei height);
+const GLubyte* I_GLES_TakeFrameRead(boolean wait, GLsizei* width, GLsizei* height);
+void I_GLES_ReleaseFrameRead(void);
 
 /* Shader selection, mirroring what the desktop/GL4ES build binds. */
 void I_GLES_BindWorldShader(boolean threePointFilter);
@@ -366,6 +372,9 @@ void I_GLES_TexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffs
                           GLenum type, const GLvoid* pixels);
 void I_GLES_CopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
                               GLint x, GLint y, GLsizei width, GLsizei height);
+/* A compressed image (gl_astc.cpp) went into the texture bound to the active unit: its size and whether every
+   texel is opaque */
+void I_GLES_NoteCompressedTexture(GLsizei width, GLsizei height, boolean opaque);
 void I_GLES_ActiveTexture(GLenum texture);
 void I_GLES_ClientActiveTexture(GLenum texture);
 void I_GLES_BindTexture(GLenum target, GLuint texture);

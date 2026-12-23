@@ -52,6 +52,9 @@ void GL_PassTraceEndFrame(void);
 // The console's "passtrace", "passtrace_angle" and "anglecounters" with their value (NULL or "": shown).
 void GL_PassTraceCommand(const char* name, const char* value);
 
+// passtrace's N (0: off): the renderer's own counters report at the same pace (dgl_gles.c)
+int GL_PassTraceFrames(void);
+
 #ifdef __cplusplus
 }
 #endif

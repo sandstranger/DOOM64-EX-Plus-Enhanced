@@ -1,4 +1,4 @@
-// ASTC textures of the OpenGL ES 3.2 path (gl_astc.h). Everything here runs on the game's thread, which has the GL
+// ASTC textures of the native OpenGL ES 3.2 renderer (gl_astc.h). Everything here runs on the game's thread, which has the GL
 // context; the encoder's worker threads and the cache's writer thread have their own locks.
 
 #include "gl_astc.h"
@@ -14,6 +14,7 @@
 
 #include "glad.h"
 #include "AstcTextures.h"
+#include "dgl_gles.h"
 #include "gl_texturecache.h"
 
 namespace {
@@ -28,10 +29,6 @@ const int MAX_ALPHA_ERROR = 16;
 
 // The disk cache's limit: Doom 64's own textures come to some 30 MB of ASTC, mods add theirs
 const uint64_t DISK_CACHE_BYTES = 1024ULL * 1024 * 1024;
-
-// NG-GL4ES hands the driver's own string out for glGetString(name | 0x10000); its GL_VERSION is the desktop one
-// it emulates
-const GLenum GL4ES_DRIVER_STRING = 0x10000;
 
 bool s_active = false;
 
@@ -99,13 +96,15 @@ bool GetCached(uint64_t hash, int width, int height, uint32_t glFormat, size_t s
 }
 
 // One level (the engine's textures have no mipmaps) into the texture bound to GL_TEXTURE_2D. A driver that refuses
-// it turns ASTC off for the rest of the run: the textures go up uncompressed.
-bool Upload(uint32_t glFormat, int width, int height, const uint8_t* data, size_t size) {
+// it turns ASTC off for the rest of the run: the textures go up uncompressed. The renderer learns its size and
+// whether every texel is opaque (alphaClass).
+bool Upload(uint32_t glFormat, int width, int height, const uint8_t* data, size_t size, int alphaClass) {
     for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {
     }
     glCompressedTexImage2D(GL_TEXTURE_2D, 0, glFormat, width, height, 0, static_cast<GLsizei>(size), data);
     const GLenum error = glGetError();
     if (error == GL_NO_ERROR) {
+        I_GLES_NoteCompressedTexture(width, height, alphaClass == GLASTC_ALPHA_FULL);
         return true;
     }
     SDL_Log("ASTC textures: glCompressedTexImage2D of a %dx%d texture, format 0x%04X, failed (GL error 0x%04X): "
@@ -146,18 +145,13 @@ void setTextureCacheData(const int enableTextureCache, const char* pathToTexture
     s_cacheEnabled.store(enableTextureCache != 0, std::memory_order_release);
 }
 
-void GL_AstcInit(int useGLES2_0) {
-    if (useGLES2_0) {
-        s_active = false;
-        SDL_Log("ASTC textures: off, the OpenGL ES 2.0 path uploads the PNG textures as before\n");
-        return;
-    }
-    // the driver behind NG-GL4ES: ASTC LDR is core in OpenGL ES 3.2, an extension below
-    const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION | GL4ES_DRIVER_STRING));
-    const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS | GL4ES_DRIVER_STRING));
+void GL_AstcInit(void) {
+    // ASTC LDR is core in OpenGL ES 3.2, the renderer's version
+    const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     int major = 0, minor = 0;
     const bool parsed = version != nullptr && std::sscanf(version, "OpenGL ES %d.%d", &major, &minor) == 2;
-    s_active = parsed && astctex::ContextDecodesASTC(major, minor, true, extensions) &&
+    s_active = parsed && astctex::ContextDecodesASTC(major, minor, true, GLAD_GL_KHR_texture_compression_astc_ldr
+                                                     ? "GL_KHR_texture_compression_astc_ldr" : "") &&
                glad_glCompressedTexImage2D != nullptr;
     for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; i++) {
     }
@@ -216,7 +210,8 @@ int GL_AstcBySource(uint64_t key, int upload, glastc_info_t* info) {
     if (!astctex::FromGLFormat(record.glFormat, &footprint, nullptr) ||
         astctex::LevelSize(record.width, record.height, footprint) != record.chainSize ||
         !GetCached(record.chainHash, record.width, record.height, record.glFormat, record.chainSize) ||
-        !Upload(record.glFormat, record.width, record.height, s_astc.data(), record.chainSize)) {
+        !Upload(record.glFormat, record.width, record.height, s_astc.data(), record.chainSize,
+                static_cast<int>(record.alphaClass))) {
         return 0;    // (evicted from the cache: decoded and compressed again, and recorded again)
     }
     s_stats.bySource++;
@@ -297,7 +292,7 @@ int GL_AstcUpload(const unsigned char* pixels, int width, int height, int channe
                                                       s_astc.data(), size);
         }
     }
-    if (!Upload(glFormat, width, height, s_astc.data(), size)) {
+    if (!Upload(glFormat, width, height, s_astc.data(), size, alphaClass)) {
         return 0;
     }
     if (cached) {

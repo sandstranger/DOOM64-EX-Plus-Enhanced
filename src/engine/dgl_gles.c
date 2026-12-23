@@ -2,7 +2,7 @@
 //-----------------------------------------------------------------------------
 //
 // DESCRIPTION:
-//      Native OpenGL ES 2.0/3.0 backend of the DGL renderer (Android)
+//      Native OpenGL ES 3.2 backend of the DGL renderer (Android)
 //
 // The engine still speaks fixed-function OpenGL through the dgl/gl macros. On
 // Android they end up here: matrices, the texture environment, alpha test and
@@ -22,8 +22,12 @@
 //    discard only exists in programs for alpha-tested draws;
 //  - uniforms are uploaded and programs switched only when something changed,
 //    nothing is queried back from the driver while a frame is recorded;
-//  - geometry streams through ring buffers written with unsynchronized maps: no
-//    draw waits for the GPU, no buffer is copied and no render pass is split;
+//  - geometry streams through one buffer of four slots, a slot a frame behind a
+//    fence, persistently mapped (GL_EXT_buffer_storage) with explicit flushes:
+//    vertices and indices of a draw are written once, one flush makes them visible,
+//    one vertex array object holds the format, the draws start at their first
+//    vertex (base vertex): no map per draw, no buffer is respecified or copied, no
+//    draw waits for the GPU and no render pass is split;
 //  - every frame starts with a clear of color and depth on the whole surface and
 //    ends with depth invalidated, so tile memory is never loaded from or stored
 //    to memory for data the frame does not need;
@@ -75,20 +79,17 @@
 #define GLES_IMMEDIATE_VERTICES 4096
 #define GLES_MAX_PROGRAMS       512
 
-// Streaming ring buffers. Indices are 16-bit and get rebased while they are
-// copied, so the vertex ring holds at most 65536 vertices.
-#define GLES_RING_VERTICES      65536
-#define GLES_RING_INDICES       (256 * 1024)
+// The stream: GLES_STREAM_SLOTS slots, one a frame, each written again after the
+// fence of its frame GLES_STREAM_SLOTS frames ago passed. A frame that needs more
+// than its slot moves the stream to a buffer with slots twice as large.
+#define GLES_STREAM_SLOTS       4
+#define GLES_STREAM_SLOT_SIZE   (1024 * 1024)
 
 //
 // Context and capabilities
 //
 
 static boolean g_active = false;
-static int     g_level = 0;             // 2: OpenGL ES 2.0 feature level, 3: OpenGL ES 3.0
-static boolean g_has_map_range = false; // ES 3.0 or GL_EXT_map_buffer_range + GL_OES_mapbuffer
-static boolean g_has_invalidate = false;
-static boolean g_has_discard = false;
 static boolean g_has_aniso = false;
 static GLint   g_max_fragment_units = 1;
 static char*   g_extension_string = NULL;
@@ -126,6 +127,7 @@ typedef struct {
     GLsizei width;
     GLsizei height;
     GLenum  format;     // base format of level 0 as uploaded
+    boolean opaque;     // every texel's alpha is 1 (known from the upload; false when not known)
 } texture_info_t;
 
 static texture_info_t* g_texinfo = NULL;
@@ -234,11 +236,35 @@ static size_t    g_wire_capacity = 0;
 //
 
 static boolean g_frame_open = false;
-static GLuint  g_vbo = 0;
-static GLuint  g_ibo = 0;
-static GLsizei g_ring_vertex = 0;
-static GLsizei g_ring_index = 0;
-static boolean g_ring_attribs = false;  // attribute pointers point into the ring
+static GLuint  g_vao = 0;
+
+// The draws of the frames since the last report (passtrace N): how their alpha tests went
+static struct {
+    unsigned frames, draws, alphaTested, alphaDropped, notDrawn;
+} g_drawstats;               // the vertex format of every draw, binding 0 and the element buffer
+
+typedef struct retired_s {
+    GLuint  buffer;
+    GLsync  fence;                      // after its last use, NULL: set at the end of the frame
+    struct retired_s* next;
+} retired_t;
+
+static struct {
+    boolean   persistent;               // GL_EXT_buffer_storage: mapped once for explicit flushes
+    GLuint    buffer;
+    char*     mapping;                  // the persistent mapping of the whole buffer
+    char*     staging;                  // without buffer storage: the slot's bytes, written through a map a flush
+    size_t    slotSize;
+    unsigned  frame;                    // frames ended
+    int       slot;
+    boolean   begun;                    // the frame's slot is waited for
+    boolean   used;                     // the frame wrote into its slot: its end fences it
+    size_t    head;                     // next free byte (in the buffer) of the frame's slot
+    size_t    dirtyBegin, dirtyEnd;     // written, not flushed yet
+    GLsync    fences[GLES_STREAM_SLOTS];
+    retired_t* retired;                 // buffers left behind by a growth, deleted once fenced
+    boolean   copyBound;                // the buffer is bound to GL_COPY_WRITE_BUFFER (the stream's own target)
+} g_stream;
 
 //
 // Programs
@@ -390,6 +416,21 @@ static boolean I_GLES_TextureHasAlpha(GLuint name) {
     return !info || (info->format != GL_RGB && info->format != GL_LUMINANCE);
 }
 
+// Every texel of the texture samples with alpha 1 (filtering opaque texels gives 1 exactly)
+static boolean I_GLES_TextureOpaque(GLuint name) {
+    const texture_info_t* info = I_GLES_TextureInfo(name, false);
+    return info && (info->opaque || info->format == GL_RGB || info->format == GL_LUMINANCE);
+}
+
+// Whether every alpha byte of RGBA bytes is 255
+static boolean I_GLES_PixelsOpaque(const GLubyte* rgba, size_t pixels) {
+    for (size_t i = 0; i < pixels; ++i) {
+        if (rgba[i * 4 + 3] != 255)
+            return false;
+    }
+    return true;
+}
+
 static void I_GLES_ResetUnit(texunit_t* unit) {
     memset(unit, 0, sizeof(*unit));
     unit->mode = GL_MODULATE;
@@ -439,17 +480,12 @@ static void I_GLES_Append(source_t* source, const char* format, ...) {
 }
 
 static const char* I_GLES_VertexPrefix(void) {
-    return g_level >= 3
-        ? "#version 300 es\n#define ATTRIBUTE in\n#define VARYING out\n"
-        : "#version 100\n#define ATTRIBUTE attribute\n#define VARYING varying\n";
+    return "#version 320 es\n#define ATTRIBUTE in\n#define VARYING out\n";
 }
 
 static const char* I_GLES_FragmentPrefix(void) {
-    return g_level >= 3
-        ? "#version 300 es\n#define VARYING in\n#define TEXTURE texture\n"
-          "#define FRAGCOLOR fragColor\nout mediump vec4 fragColor;\n"
-        : "#version 100\n#define VARYING varying\n#define TEXTURE texture2D\n"
-          "#define FRAGCOLOR gl_FragColor\n";
+    return "#version 320 es\n#define VARYING in\n#define TEXTURE texture\n"
+           "#define FRAGCOLOR fragColor\nout mediump vec4 fragColor;\n";
 }
 
 static const char g_fragment_precision[] =
@@ -526,11 +562,13 @@ static const char g_world_fragment[] =
     "    vec4 col = TEXTURE(uTex0, vUV) * vColor;\n"
     "#else\n"
     // N64 3-point filter: three of the four nearest texels, the triangle the
-    // sample falls into decides which.
+    // sample falls into decides which. The position in the texel and the
+    // triangle are highp as on the desktop: in mediump (fp16 on Mali) the
+    // triangle flips near the diagonal and picks other texels.
     "    HIGHP vec2 texSize = 1.0 / uTexel;\n"
     "    HIGHP vec2 p = vUV * texSize - 0.5;\n"
     "    HIGHP vec2 ip = floor(p);\n"
-    "    vec2 f = p - ip;\n"
+    "    HIGHP vec2 f = p - ip;\n"
     "    HIGHP vec2 baseUV = (ip + 0.5) / texSize;\n"
     "    vec4 c00 = TEXTURE(uTex0, baseUV);\n"
     "    vec4 c10 = TEXTURE(uTex0, baseUV + vec2(uTexel.x, 0.0));\n"
@@ -883,8 +921,6 @@ static void I_GLES_InitProgramCache(void) {
     g_cache_dir[0] = '\0';
     g_cache_loaded = g_cache_compiled = 0;
     g_cache_reported = 0;
-    if (g_level < 3)
-        return;
 
     GLint count = 0;
     glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &count);
@@ -1233,7 +1269,7 @@ static void I_GLES_UpdateWorldKey(void) {
     memset(&g_world_key, 0, sizeof(g_world_key));
     g_world_key.kind = PROGRAM_WORLD;
     g_world_key.variant = (tex << WORLD_TEX_SHIFT) | (pass << WORLD_PASS_SHIFT) |
-                          (fog << WORLD_FOG_SHIFT) | (I_GLES_AlphaCode() << WORLD_ALPHA_SHIFT);
+                          (fog << WORLD_FOG_SHIFT);   // (the alpha test's bits: per draw, I_GLES_SelectProgram)
     g_world_key_dirty = false;
 }
 
@@ -1312,6 +1348,120 @@ static uint64_t I_GLES_UnitKey(int u) {
     return key;
 }
 
+//
+// The alpha test of a draw. A discard keeps a tiler from culling hidden fragments and
+// writing depth early: a program has one only when the draw needs it. The fragments'
+// alpha is known to be 1 when every vertex's alpha is 255 and every texture the
+// program reads alpha from is opaque (filtering opaque texels gives 1 exactly); the
+// test then passes them all (no discard) or fails them all (no draw). A test that is
+// true or false for any alpha in [0, 1] is decided the same way. And alpha > 0 with
+// source alpha blending and no depth write needs no discard: a fragment of alpha 0
+// leaves the destination as it is. Else the program tests and discards as GL did.
+//
+
+static boolean I_GLES_AlphaPasses(GLfloat alpha) {
+    switch (g_alpha_func) {
+    case GL_NEVER:    return false;
+    case GL_LESS:     return alpha < g_alpha_ref;
+    case GL_EQUAL:    return fabsf(alpha - g_alpha_ref) < 0.002f;
+    case GL_LEQUAL:   return alpha <= g_alpha_ref;
+    case GL_GREATER:  return alpha > g_alpha_ref;
+    case GL_NOTEQUAL: return fabsf(alpha - g_alpha_ref) >= 0.002f;
+    case GL_GEQUAL:   return alpha >= g_alpha_ref;
+    default:          return true;
+    }
+}
+
+static boolean I_GLES_VerticesOpaque(GLsizei vertexCount, const vtx_t* vertices) {
+    for (GLsizei i = 0; i < vertexCount; ++i) {
+        if (vertices[i].a != 255)
+            return false;
+    }
+    return true;
+}
+
+// A combiner alpha argument known to be 1: an opaque texture, the vertex or previous alpha
+// (known 1 here), the constant's alpha when it is 1, taken as it is
+static boolean I_GLES_CombineArgOne(const texunit_t* unit, int u, int i) {
+    if (unit->opAlpha[i] != GL_SRC_ALPHA)
+        return false;
+    const GLint source = unit->srcAlpha[i];
+    if (source >= (GLint)GL_TEXTURE0 && source < (GLint)GL_TEXTURE0 + GLES_UNITS)
+        return I_GLES_TextureOpaque(g_bound[source - GL_TEXTURE0]);
+    switch (source) {
+    case GL_TEXTURE:       return I_GLES_TextureOpaque(g_bound[u]);
+    case GL_PRIMARY_COLOR:
+    case GL_PREVIOUS:      return true;
+    case GL_CONSTANT:      return unit->envColor[3] == 1.0f;
+    default:               return false;
+    }
+}
+
+// The alpha of every fragment of a draw whose vertices are opaque is 1
+static boolean I_GLES_ProgramAlphaOne(void) {
+    if (g_tint_active)
+        return g_tint_color[3] == 1.0f;
+    if (g_world_bound) {
+        // the world shader: the texture's alpha times the vertex's
+        const boolean textured = !g_world_3point || g_world.useTex;
+        return !textured || I_GLES_TextureOpaque(g_bound[0]);
+    }
+    for (int u = 0; u < GLES_UNITS; ++u) {
+        const texunit_t* unit = &g_unit[u];
+        if (!unit->enabled || !g_bound[u])
+            continue;
+        switch (I_GLES_ModeCode(unit->mode)) {
+        case MODE_DECAL:
+            break;                                  // the previous alpha
+        case MODE_COMBINE:
+            if (unit->alphaScale != 1.0f)
+                return false;
+            if (unit->combineAlpha == GL_REPLACE) {
+                if (!I_GLES_CombineArgOne(unit, u, 0))
+                    return false;
+            } else if (unit->combineAlpha == GL_MODULATE) {
+                if (!I_GLES_CombineArgOne(unit, u, 0) || !I_GLES_CombineArgOne(unit, u, 1))
+                    return false;
+            } else {
+                return false;
+            }
+            break;
+        default:                                    // modulate, replace, blend, add: the texture's alpha
+            if (!I_GLES_TextureOpaque(g_bound[u]))
+                return false;
+            break;
+        }
+    }
+    return true;
+}
+
+// 0: no alpha test (every fragment passes), 1 + the function: the program tests,
+// GLES_ALPHA_NO_DRAW: every fragment fails
+#define GLES_ALPHA_NO_DRAW 0xffffffffu
+
+static uint32_t I_GLES_DrawAlphaCode(GLsizei vertexCount, const vtx_t* vertices) {
+    const uint32_t code = I_GLES_AlphaCode();
+    if (!code)
+        return 0;
+    // decided for any alpha in [0, 1]: a monotonic test that passes, or fails, at both ends
+    if (g_alpha_func != GL_EQUAL && g_alpha_func != GL_NOTEQUAL) {
+        const boolean low = I_GLES_AlphaPasses(0.0f), high = I_GLES_AlphaPasses(1.0f);
+        if (low && high)
+            return 0;
+        if (!low && !high)
+            return GLES_ALPHA_NO_DRAW;
+    }
+    // the fragments' alpha known to be 1
+    if (I_GLES_ProgramAlphaOne() && I_GLES_VerticesOpaque(vertexCount, vertices))
+        return I_GLES_AlphaPasses(1.0f) ? 0 : GLES_ALPHA_NO_DRAW;
+    // alpha > 0 over source alpha blending without depth writes
+    if (g_alpha_func == GL_GREATER && g_alpha_ref <= 0.0f && g_cap_blend &&
+        g_blend_src == GL_SRC_ALPHA && g_blend_dst == GL_ONE_MINUS_SRC_ALPHA &&
+        (!g_depth_mask || !g_cap_depth_test) && !g_cap_stencil)
+        return 0;
+    return code;
+}
+
 static void I_GLES_UpdateFixedKey(void) {
     uint32_t fog = 0;
     if (g_fog) {
@@ -1321,28 +1471,33 @@ static void I_GLES_UpdateFixedKey(void) {
     }
     memset(&g_fixed_key, 0, sizeof(g_fixed_key));
     g_fixed_key.kind = PROGRAM_FIXED;
-    g_fixed_key.variant = (fog << FIXED_FOG_SHIFT) | (I_GLES_AlphaCode() << FIXED_ALPHA_SHIFT);
+    g_fixed_key.variant = fog << FIXED_FOG_SHIFT;   // (the alpha test's bits: per draw, I_GLES_SelectProgram)
     for (int u = 0; u < GLES_UNITS; ++u)
         g_fixed_key.unit[u] = I_GLES_UnitKey(u);
     g_fixed_key_dirty = false;
 }
 
-static program_t* I_GLES_SelectProgram(void) {
-    program_key_t tintKey;
+// The program of a draw, its alpha test as I_GLES_DrawAlphaCode found it for the draw
+static program_t* I_GLES_SelectProgram(uint32_t alphaCode) {
+    program_key_t drawKey;
     const program_key_t* key;
 
     if (g_tint_active) {
-        memset(&tintKey, 0, sizeof(tintKey));
-        tintKey.kind = PROGRAM_TINT;
-        key = &tintKey;
+        memset(&drawKey, 0, sizeof(drawKey));
+        drawKey.kind = PROGRAM_TINT;
+        key = &drawKey;
     } else if (g_world_bound) {
         if (g_world_key_dirty)
             I_GLES_UpdateWorldKey();
-        key = &g_world_key;
+        drawKey = g_world_key;
+        drawKey.variant |= alphaCode << WORLD_ALPHA_SHIFT;
+        key = &drawKey;
     } else {
         if (g_fixed_key_dirty)
             I_GLES_UpdateFixedKey();
-        key = &g_fixed_key;
+        drawKey = g_fixed_key;
+        drawKey.variant |= alphaCode << FIXED_ALPHA_SHIFT;
+        key = &drawKey;
     }
 
     program_t* program = g_last_program;
@@ -1450,6 +1605,86 @@ static void I_GLES_ApplyUniforms(program_t* program) {
 // Frames
 //
 
+static void I_GLES_StreamEnd(void);
+
+//
+// The frame read back (the save thumbnails' picture): at the end of the frame, after
+// its depth is invalidated, into a pixel pack buffer behind a fence. The frame's last
+// render pass ends there with nothing drawn after it: no pass is split, nothing is
+// loaded, and nothing waits for the GPU; the pixels are taken once its fence passed.
+//
+
+static struct {
+    GLuint  buffer;
+    size_t  size;
+    GLsizei width, height;
+    GLsync  fence;
+    boolean requested;      // read at the end of this frame
+    boolean pending;        // read, not taken yet
+    boolean mapped;
+} g_frameread;
+
+void I_GLES_RequestFrameRead(GLsizei width, GLsizei height) {
+    if (width <= 0 || height <= 0)
+        return;
+    g_frameread.width = width;
+    g_frameread.height = height;
+    g_frameread.requested = true;
+}
+
+static void I_GLES_FrameReadAtEnd(void) {
+    if (!g_frameread.requested)
+        return;
+    g_frameread.requested = false;
+    const size_t size = (size_t)g_frameread.width * (size_t)g_frameread.height * 4;
+    if (!g_frameread.buffer)
+        glGenBuffers(1, &g_frameread.buffer);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, g_frameread.buffer);
+    if (g_frameread.size != size) {
+        glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)size, NULL, GL_STREAM_READ);
+        g_frameread.size = size;
+    }
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, g_frameread.width, g_frameread.height, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    if (g_frameread.fence)
+        glDeleteSync(g_frameread.fence);
+    g_frameread.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    g_frameread.pending = true;
+}
+
+const GLubyte* I_GLES_TakeFrameRead(boolean wait, GLsizei* width, GLsizei* height) {
+    if (!g_frameread.pending || g_frameread.mapped)
+        return NULL;
+    // (not waiting: the fence's status only; waiting, for a save: flushed, up to five seconds)
+    const GLenum result = glClientWaitSync(g_frameread.fence, wait ? GL_SYNC_FLUSH_COMMANDS_BIT : 0,
+                                           wait ? 5000000000ull : 0);
+    if (result != GL_ALREADY_SIGNALED && result != GL_CONDITION_SATISFIED)
+        return NULL;
+    glDeleteSync(g_frameread.fence);
+    g_frameread.fence = NULL;
+    g_frameread.pending = false;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, g_frameread.buffer);
+    const GLubyte* pixels = (const GLubyte*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0,
+                                                            (GLsizeiptr)g_frameread.size, GL_MAP_READ_BIT);
+    if (!pixels) {
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        return NULL;
+    }
+    g_frameread.mapped = true;
+    *width = g_frameread.width;
+    *height = g_frameread.height;
+    return pixels;
+}
+
+void I_GLES_ReleaseFrameRead(void) {
+    if (!g_frameread.mapped)
+        return;
+    glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    g_frameread.mapped = false;
+}
+
 static void I_GLES_ClearWholeSurface(GLbitfield mask) {
     // A full clear of every attachment becomes the load operation of the render
     // pass: tile memory is initialized and nothing is read from memory.
@@ -1500,114 +1735,280 @@ void I_GLES_EndFrame(void) {
     if (g_frame_open) {
         // Depth is never needed after the frame: do not write it back.
         const GLenum depth = GL_DEPTH;
-        if (g_has_invalidate)
-            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
-        else if (g_has_discard)
-            glDiscardFramebufferEXT(GL_FRAMEBUFFER, 1, &depth);
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
     }
+    I_GLES_FrameReadAtEnd();
     g_frame_open = false;
+    I_GLES_StreamEnd();
+    const int reportFrames = GL_PassTraceFrames();
+    if (reportFrames > 0 && ++g_drawstats.frames >= (unsigned)reportFrames) {
+        SDL_Log("DGL GLES draws (passtrace, %u frames): %.1f a frame, %.1f with an alpha test (discard), %.1f whose test "
+                "was dropped (decided for every fragment), %.1f not drawn (failed by every fragment)",
+                g_drawstats.frames, (double)g_drawstats.draws / g_drawstats.frames,
+                (double)g_drawstats.alphaTested / g_drawstats.frames,
+                (double)g_drawstats.alphaDropped / g_drawstats.frames,
+                (double)g_drawstats.notDrawn / g_drawstats.frames);
+        memset(&g_drawstats, 0, sizeof(g_drawstats));
+    }
     GL_PassTraceEndFrame();	// (right before the swap: the frame's last pass ends there)
 }
 
 //
 // Geometry streaming
 //
+// One buffer of GLES_STREAM_SLOTS slots: a frame writes the vertices and indices of
+// its draws into its slot only, the end of the frame puts a fence behind the slot,
+// and the slot is written again GLES_STREAM_SLOTS frames later once that fence
+// passed (a wait without the flush bit: the swaps since then submitted it). With
+// GL_EXT_buffer_storage the buffer is mapped once, persistently, for explicit
+// flushes (never coherent): a draw's bytes are written straight into the mapping
+// and one glFlushMappedBufferRange makes them visible before the draw. Without it
+// the same slots are written through a copy of the slot, one unsynchronized map a
+// draw. Nothing is orphaned, respecified or written while the GPU may read it.
+//
 
-static void I_GLES_SetRingAttributes(void) {
-    glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ibo);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vtx_t), (const void*)offsetof(vtx_t, x));
-    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(vtx_t), (const void*)offsetof(vtx_t, r));
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(vtx_t), (const void*)offsetof(vtx_t, tu));
-    g_ring_attribs = true;
+static size_t I_GLES_AlignUp(size_t value, size_t alignment) {
+    return (value + alignment - 1) / alignment * alignment;
 }
 
-static void* I_GLES_MapRange(GLenum target, GLintptr offset, GLsizeiptr size) {
-    // Unsynchronized and without invalidate flags: the range was never used since
-    // the last orphan, so neither the driver nor the GPU has anything to wait for
-    // or to copy (invalidate flags make Mali drivers ghost the buffer).
-    const GLbitfield access = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT;
-    if (g_level >= 3)
-        return glMapBufferRange(target, offset, size, access);
-    return glMapBufferRangeEXT(target, offset, size, access);
-}
-
-static void I_GLES_Unmap(GLenum target) {
-    if (g_level >= 3)
-        glUnmapBuffer(target);
-    else
-        glUnmapBufferOES(target);
-}
-
-static void I_GLES_DrawClientArrays(GLenum mode, const vtx_t* vertices, GLsizei indexCount,
-                                    const GLushort* indices) {
-    if (g_ring_attribs || g_vbo) {
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-        g_ring_attribs = false;
+// GL_COPY_WRITE_BUFFER is the stream's own target: nothing else binds it
+static void I_GLES_BindStreamCopy(void) {
+    if (!g_stream.copyBound) {
+        glBindBuffer(GL_COPY_WRITE_BUFFER, g_stream.buffer);
+        g_stream.copyBound = true;
     }
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vtx_t), &vertices->x);
-    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(vtx_t), &vertices->r);
-    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(vtx_t), &vertices->tu);
-    glDrawElements(mode, indexCount, GL_UNSIGNED_SHORT, indices);
 }
 
+// the vertex array object reads the stream's buffer: the vertices at binding 0,
+// the indices as its element buffer (bound for good, the backend's only one)
+static void I_GLES_BindStreamToVertexArray(void) {
+    glBindVertexBuffer(0, g_stream.buffer, 0, sizeof(vtx_t));
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_stream.buffer);
+}
+
+static void I_GLES_DeleteFence(GLsync* fence) {
+    if (*fence) {
+        glDeleteSync(*fence);
+        *fence = NULL;
+    }
+}
+
+static boolean I_GLES_StreamCreate(size_t slotSize) {
+    const size_t size = slotSize * GLES_STREAM_SLOTS;
+
+    g_stream.slotSize = slotSize;
+    g_stream.buffer = 0;
+    g_stream.mapping = NULL;
+    g_stream.copyBound = false;
+    glGenBuffers(1, &g_stream.buffer);
+    if (!g_stream.buffer)
+        return false;
+    I_GLES_BindStreamCopy();
+
+    if (g_stream.persistent) {
+        glBufferStorageEXT(GL_COPY_WRITE_BUFFER, (GLsizeiptr)size, NULL,
+                           GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT);
+        g_stream.mapping = (char*)glMapBufferRange(GL_COPY_WRITE_BUFFER, 0, (GLsizeiptr)size,
+                                                   GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT |
+                                                   GL_MAP_FLUSH_EXPLICIT_BIT);
+        if (!g_stream.mapping) {
+            // The storage is immutable: a new buffer for the mapped writes
+            SDL_Log("DGL GLES: the stream could not be mapped persistently, unsynchronized maps instead");
+            glDeleteBuffers(1, &g_stream.buffer);
+            g_stream.persistent = false;
+            g_stream.buffer = 0;
+            g_stream.copyBound = false;
+            glGenBuffers(1, &g_stream.buffer);
+            if (!g_stream.buffer)
+                return false;
+            I_GLES_BindStreamCopy();
+        }
+    }
+    if (!g_stream.persistent) {
+        glBufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr)size, NULL, GL_STREAM_DRAW);
+        SDL_free(g_stream.staging);
+        g_stream.staging = (char*)SDL_malloc(slotSize);
+        if (!g_stream.staging)
+            return false;
+    }
+
+    memset(g_stream.fences, 0, sizeof(g_stream.fences));
+    g_stream.head = (size_t)g_stream.slot * g_stream.slotSize;
+    g_stream.dirtyBegin = g_stream.dirtyEnd = 0;
+    I_GLES_BindStreamToVertexArray();
+    return true;
+}
+
+// What was written since the last flush, visible to the commands that follow
+static void I_GLES_StreamFlush(void) {
+    if (g_stream.dirtyEnd <= g_stream.dirtyBegin)
+        return;
+    const size_t offset = g_stream.dirtyBegin;
+    const size_t length = g_stream.dirtyEnd - g_stream.dirtyBegin;
+    g_stream.dirtyBegin = g_stream.dirtyEnd = 0;
+
+    I_GLES_BindStreamCopy();
+    if (g_stream.persistent) {
+        glFlushMappedBufferRange(GL_COPY_WRITE_BUFFER, (GLintptr)offset, (GLsizeiptr)length);
+        return;
+    }
+    // No GL_MAP_INVALIDATE_*: some Mali drivers ghost the buffer for them. The slot's
+    // fence already guarantees that no queued draw reads these bytes.
+    const char* source = g_stream.staging + (offset - (size_t)g_stream.slot * g_stream.slotSize);
+    void* destination = glMapBufferRange(GL_COPY_WRITE_BUFFER, (GLintptr)offset, (GLsizeiptr)length,
+                                         GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    if (destination) {
+        memcpy(destination, source, length);
+        glUnmapBuffer(GL_COPY_WRITE_BUFFER);
+    } else {
+        glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)offset, (GLsizeiptr)length, source);
+    }
+}
+
+// The frame's slot, at its first write: free once its fence from GLES_STREAM_SLOTS frames ago passed
+static void I_GLES_StreamBegin(void) {
+    if (g_stream.begun || !g_stream.buffer)
+        return;
+    g_stream.begun = true;
+    g_stream.used = false;
+    g_stream.slot = (int)(g_stream.frame % GLES_STREAM_SLOTS);
+    if (g_stream.fences[g_stream.slot]) {
+        // Submitted by the swaps since: no flush bit. A frame that was never swapped (a
+        // second of waiting) gets the flush bit.
+        GLenum result = glClientWaitSync(g_stream.fences[g_stream.slot], 0, 1000000000ull);
+        while (result == GL_TIMEOUT_EXPIRED)
+            result = glClientWaitSync(g_stream.fences[g_stream.slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+        I_GLES_DeleteFence(&g_stream.fences[g_stream.slot]);
+    }
+    g_stream.head = (size_t)g_stream.slot * g_stream.slotSize;
+    g_stream.dirtyBegin = g_stream.dirtyEnd = 0;
+}
+
+// A frame needed more than its slot: the stream moves to a buffer with slots twice as
+// large; the old one stays alive for the draws already queued from it until a fence
+// after them passed
+static boolean I_GLES_StreamGrow(size_t bytes) {
+    I_GLES_StreamFlush();
+
+    retired_t* retired = (retired_t*)SDL_malloc(sizeof(retired_t));
+    if (!retired)
+        return false;
+    retired->buffer = g_stream.buffer;
+    retired->fence = NULL;
+    retired->next = g_stream.retired;
+    g_stream.retired = retired;
+    for (int i = 0; i < GLES_STREAM_SLOTS; ++i)
+        I_GLES_DeleteFence(&g_stream.fences[i]);   // (the retired buffer's own fence comes after all its uses)
+
+    size_t slotSize = g_stream.slotSize * 2;
+    if (slotSize < I_GLES_AlignUp(bytes, 256) * 2)
+        slotSize = I_GLES_AlignUp(bytes, 256) * 2;
+    if (!I_GLES_StreamCreate(slotSize)) {
+        SDL_Log("DGL GLES: no stream buffer of %u KiB", (unsigned)(slotSize * GLES_STREAM_SLOTS / 1024));
+        return false;
+    }
+    g_stream.used = false;
+    SDL_Log("DGL GLES: a frame needed more, the stream has %d slots of %u KiB now", GLES_STREAM_SLOTS,
+            (unsigned)(g_stream.slotSize / 1024));
+    return true;
+}
+
+// Room for bytes in the frame's slot at a multiple of granularity: where to write them
+// (written by the caller now), NULL when there is none
+static char* I_GLES_StreamAllocate(size_t bytes, size_t granularity, size_t* offset) {
+    I_GLES_StreamBegin();
+    if (!g_stream.buffer)
+        return NULL;
+    size_t position = I_GLES_AlignUp(g_stream.head, granularity);
+    if (position + bytes > (size_t)(g_stream.slot + 1) * g_stream.slotSize) {
+        if (!I_GLES_StreamGrow(bytes + granularity))
+            return NULL;
+        position = I_GLES_AlignUp(g_stream.head, granularity);
+    }
+    g_stream.head = position + bytes;
+    g_stream.used = true;
+    if (g_stream.dirtyEnd <= g_stream.dirtyBegin) {
+        g_stream.dirtyBegin = position;
+        g_stream.dirtyEnd = position + bytes;
+    } else {
+        if (position < g_stream.dirtyBegin)
+            g_stream.dirtyBegin = position;
+        if (position + bytes > g_stream.dirtyEnd)
+            g_stream.dirtyEnd = position + bytes;
+    }
+    *offset = position;
+    return g_stream.persistent ? g_stream.mapping + position
+                               : g_stream.staging + (position - (size_t)g_stream.slot * g_stream.slotSize);
+}
+
+// The end of a frame: a fence behind its slot; the buffers left behind get theirs, and go
+// once it passed
+static void I_GLES_StreamEnd(void) {
+    if (!g_stream.buffer)
+        return;
+    I_GLES_StreamFlush();
+    if (g_stream.begun) {
+        if (g_stream.used)
+            g_stream.fences[g_stream.slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        g_stream.frame++;
+    }
+    g_stream.begun = false;
+    g_stream.used = false;
+
+    for (retired_t** link = &g_stream.retired; *link;) {
+        retired_t* retired = *link;
+        if (!retired->fence) {
+            retired->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            link = &retired->next;
+            continue;
+        }
+        GLint status = GL_UNSIGNALED;
+        glGetSynciv(retired->fence, GL_SYNC_STATUS, 1, NULL, &status);
+        if (status != GL_SIGNALED) {
+            link = &retired->next;
+            continue;
+        }
+        glDeleteSync(retired->fence);
+        glDeleteBuffers(1, &retired->buffer);   // (deleting a mapped buffer unmaps it)
+        *link = retired->next;
+        SDL_free(retired);
+    }
+}
+
+static void I_GLES_StreamDestroy(void) {
+    for (int i = 0; i < GLES_STREAM_SLOTS; ++i)
+        I_GLES_DeleteFence(&g_stream.fences[i]);
+    if (g_stream.buffer)
+        glDeleteBuffers(1, &g_stream.buffer);
+    while (g_stream.retired) {
+        retired_t* retired = g_stream.retired;
+        g_stream.retired = retired->next;
+        I_GLES_DeleteFence(&retired->fence);
+        glDeleteBuffers(1, &retired->buffer);
+        SDL_free(retired);
+    }
+    SDL_free(g_stream.staging);
+    memset(&g_stream, 0, sizeof(g_stream));
+}
+
+// One draw: its vertices and then its indices in one allocation, one flush, the draw from
+// its first vertex (the indices stay as the engine made them, the vertex array object's
+// binding does not move)
 static void I_GLES_Submit(GLenum mode, GLsizei vertexCount, const vtx_t* vertices,
                           GLsizei indexCount, const GLushort* indices) {
-    if (!g_has_map_range || !g_vbo || vertexCount > GLES_RING_VERTICES ||
-        indexCount > GLES_RING_INDICES) {
-        I_GLES_DrawClientArrays(mode, vertices, indexCount, indices);
+    const size_t vertexBytes = (size_t)vertexCount * sizeof(vtx_t);
+    const size_t indexStart = I_GLES_AlignUp(vertexBytes, 4);
+    const size_t indexBytes = (size_t)indexCount * sizeof(GLushort);
+    size_t offset = 0;
+    char* data = I_GLES_StreamAllocate(indexStart + indexBytes, sizeof(vtx_t), &offset);
+    if (!data)
         return;
-    }
-
-    if (!g_ring_attribs)
-        I_GLES_SetRingAttributes();
-
-    if (g_ring_vertex + vertexCount > GLES_RING_VERTICES ||
-        g_ring_index + indexCount > GLES_RING_INDICES) {
-        // Orphan both rings: draws in flight keep the old storage, new draws get
-        // fresh storage without waiting for the GPU.
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)GLES_RING_VERTICES * sizeof(vtx_t), NULL, GL_STREAM_DRAW);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)GLES_RING_INDICES * sizeof(GLushort), NULL,
-                     GL_STREAM_DRAW);
-        g_ring_vertex = 0;
-        g_ring_index = 0;
-    }
-
-    void* vertexData = I_GLES_MapRange(GL_ARRAY_BUFFER, (GLintptr)g_ring_vertex * sizeof(vtx_t),
-                                       (GLsizeiptr)vertexCount * sizeof(vtx_t));
-    if (!vertexData) {
-        I_GLES_DrawClientArrays(mode, vertices, indexCount, indices);
-        return;
-    }
-    memcpy(vertexData, vertices, (size_t)vertexCount * sizeof(vtx_t));
-    I_GLES_Unmap(GL_ARRAY_BUFFER);
-
-    GLushort* indexData = (GLushort*)I_GLES_MapRange(GL_ELEMENT_ARRAY_BUFFER,
-                                                     (GLintptr)g_ring_index * sizeof(GLushort),
-                                                     (GLsizeiptr)indexCount * sizeof(GLushort));
-    if (!indexData) {
-        g_ring_vertex += vertexCount;
-        I_GLES_DrawClientArrays(mode, vertices, indexCount, indices);
-        return;
-    }
-    // Rebase the indices onto the ring position: the attribute pointers stay
-    // where they are for the whole lifetime of the buffer.
-    const GLushort base = (GLushort)g_ring_vertex;
-    for (GLsizei i = 0; i < indexCount; ++i)
-        indexData[i] = (GLushort)(indices[i] + base);
-    I_GLES_Unmap(GL_ELEMENT_ARRAY_BUFFER);
-
-    const void* offset = (const void*)((uintptr_t)g_ring_index * sizeof(GLushort));
-    if (g_level >= 3) {
-        // The range spares the driver a scan of the indices.
-        glDrawRangeElements(mode, base, (GLuint)base + (GLuint)vertexCount - 1, indexCount,
-                            GL_UNSIGNED_SHORT, offset);
-    } else {
-        glDrawElements(mode, indexCount, GL_UNSIGNED_SHORT, offset);
-    }
-    g_ring_vertex += vertexCount;
-    g_ring_index += indexCount;
+    memcpy(data, vertices, vertexBytes);
+    memcpy(data + indexStart, indices, indexBytes);
+    I_GLES_StreamFlush();
+    glDrawRangeElementsBaseVertex(mode, 0, (GLuint)vertexCount - 1, indexCount, GL_UNSIGNED_SHORT,
+                                  (const void*)(uintptr_t)(offset + indexStart),
+                                  (GLint)(offset / sizeof(vtx_t)));
 }
 
 static void I_GLES_DrawBatch(GLenum mode, GLsizei vertexCount, const vtx_t* vertices,
@@ -1617,7 +2018,17 @@ static void I_GLES_DrawBatch(GLenum mode, GLsizei vertexCount, const vtx_t* vert
 
     I_GLES_OpenFrame();
 
-    program_t* program = I_GLES_SelectProgram();
+    const uint32_t alphaCode = I_GLES_DrawAlphaCode(vertexCount, vertices);
+    g_drawstats.draws++;
+    if (alphaCode == GLES_ALPHA_NO_DRAW) {
+        g_drawstats.notDrawn++;
+        return;     // (every fragment would be discarded)
+    }
+    if (alphaCode)
+        g_drawstats.alphaTested++;
+    else if (I_GLES_AlphaCode())
+        g_drawstats.alphaDropped++;
+    program_t* program = I_GLES_SelectProgram(alphaCode);
     if (!program)
         return;
     I_GLES_ApplyUniforms(program);
@@ -1658,27 +2069,9 @@ boolean I_GLES_IsActive(void) {
     return g_active;
 }
 
-int I_GLES_FeatureLevel(void) {
-    return g_active ? g_level : 0;
-}
-
 const GLubyte* I_GLES_GetString(GLenum name) {
     if (name != GL_EXTENSIONS)
         return glGetString(name);
-
-    if (g_level < 3) {
-        // The extension dump command edits the returned list in place: hand out a copy.
-        const GLubyte* raw = glGetString(name);
-        if (!raw)
-            return raw;
-        size_t required = SDL_strlen((const char*)raw) + 1;
-        char* resized = (char*)SDL_realloc(g_extension_string, required);
-        if (!resized)
-            return (const GLubyte*)"";
-        g_extension_string = resized;
-        SDL_memcpy(g_extension_string, raw, required);
-        return (const GLubyte*)g_extension_string;
-    }
 
     GLint count = 0;
     glGetIntegerv(GL_NUM_EXTENSIONS, &count);
@@ -1753,25 +2146,13 @@ static void I_GLES_ResetState(void) {
     g_current_texcoord[0] = g_current_texcoord[1] = 0.0f;
 
     g_frame_open = false;
-    g_ring_vertex = g_ring_index = 0;
-    g_ring_attribs = false;
     g_program_count = 0;
     g_last_program = NULL;
     g_used_program = 0;
     g_world_key_dirty = g_fixed_key_dirty = true;
 }
 
-boolean I_GLES_Initialize(int featureLevel) {
-    g_level = featureLevel >= 3 ? 3 : 2;
-
-    // The OpenGL ES 2.0 feature level only uses OpenGL ES 2.0 and its extensions,
-    // even when the driver created a newer context.
-    g_has_map_range = g_level >= 3 ||
-        (GLAD_GL_EXT_map_buffer_range && GLAD_GL_OES_mapbuffer &&
-         glMapBufferRangeEXT != NULL && glUnmapBufferOES != NULL);
-    g_has_invalidate = g_level >= 3;
-    g_has_discard = !g_has_invalidate && GLAD_GL_EXT_discard_framebuffer &&
-                    glDiscardFramebufferEXT != NULL;
+boolean I_GLES_Initialize(void) {
     g_has_aniso = GLAD_GL_EXT_texture_filter_anisotropic != 0;
     g_max_fragment_units = 1;
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &g_max_fragment_units);
@@ -1779,26 +2160,32 @@ boolean I_GLES_Initialize(int featureLevel) {
     I_GLES_ResetState();
     I_GLES_InitProgramCache();
 
-    g_vbo = g_ibo = 0;
-    if (g_has_map_range) {
-        glGenBuffers(1, &g_vbo);
-        glGenBuffers(1, &g_ibo);
-        glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)GLES_RING_VERTICES * sizeof(vtx_t), NULL, GL_STREAM_DRAW);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)GLES_RING_INDICES * sizeof(GLushort), NULL,
-                     GL_STREAM_DRAW);
-        I_GLES_SetRingAttributes();
-    }
+    // The vertex format of every draw: vtx_t at binding 0 (OpenGL ES 3.1 vertex attribute
+    // binding), the vertex array object bound for good
+    glGenVertexArrays(1, &g_vao);
+    glBindVertexArray(g_vao);
     glEnableVertexAttribArray(0);
     glEnableVertexAttribArray(1);
     glEnableVertexAttribArray(2);
+    glVertexAttribFormat(0, 3, GL_FLOAT, GL_FALSE, (GLuint)offsetof(vtx_t, x));
+    glVertexAttribFormat(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, (GLuint)offsetof(vtx_t, r));
+    glVertexAttribFormat(2, 2, GL_FLOAT, GL_FALSE, (GLuint)offsetof(vtx_t, tu));
+    glVertexAttribBinding(0, 0);
+    glVertexAttribBinding(1, 0);
+    glVertexAttribBinding(2, 0);
+
+    memset(&g_stream, 0, sizeof(g_stream));
+    g_stream.persistent = GLAD_GL_EXT_buffer_storage && glBufferStorageEXT != NULL;
+    if (!I_GLES_StreamCreate(GLES_STREAM_SLOT_SIZE)) {
+        SDL_Log("DGL GLES: the stream buffer could not be created");
+        return false;
+    }
 
     g_active = true;
-    SDL_Log("DGL GLES: OpenGL ES %d.0 feature level, geometry %s, frame end %s",
-            g_level, g_has_map_range ? "ring buffers (unsynchronized maps)" : "client arrays",
-            g_has_invalidate ? "glInvalidateFramebuffer"
-            : g_has_discard ? "glDiscardFramebufferEXT" : "no depth invalidation");
+    SDL_Log("DGL GLES: OpenGL ES 3.2, geometry through %d stream slots of %u KiB (%s), draws from their first vertex, "
+            "depth invalidated at the frame end", GLES_STREAM_SLOTS, (unsigned)(g_stream.slotSize / 1024),
+            g_stream.persistent ? "persistent mapping, GL_EXT_buffer_storage, explicit flushes"
+                                : "unsynchronized maps, no GL_EXT_buffer_storage");
     return true;
 }
 
@@ -1808,17 +2195,22 @@ void I_GLES_Shutdown(void) {
             if (g_programs[i].id)
                 glDeleteProgram(g_programs[i].id);
         }
-        if (g_vbo)
-            glDeleteBuffers(1, &g_vbo);
-        if (g_ibo)
-            glDeleteBuffers(1, &g_ibo);
+        I_GLES_StreamDestroy();
+        I_GLES_ReleaseFrameRead();
+        if (g_frameread.fence)
+            glDeleteSync(g_frameread.fence);
+        if (g_frameread.buffer)
+            glDeleteBuffers(1, &g_frameread.buffer);
+        memset(&g_frameread, 0, sizeof(g_frameread));
+        if (g_vao)
+            glDeleteVertexArrays(1, &g_vao);
         if (g_readback_framebuffer)
             glDeleteFramebuffers(1, &g_readback_framebuffer);
     }
     g_program_count = 0;
     g_last_program = NULL;
     g_used_program = 0;
-    g_vbo = g_ibo = g_readback_framebuffer = 0;
+    g_vao = g_readback_framebuffer = 0;
     g_active = false;
     SDL_free(g_binary_formats);
     g_binary_formats = NULL;
@@ -2468,9 +2860,6 @@ void I_GLES_TexEnvfv(GLenum target, GLenum pname, const GLfloat* params) {
 //
 
 void I_GLES_TexParameteri(GLenum target, GLenum pname, GLint param) {
-    if (g_level < 3 && (pname == GL_TEXTURE_BASE_LEVEL || pname == GL_TEXTURE_MAX_LEVEL ||
-                        pname == GL_TEXTURE_MIN_LOD || pname == GL_TEXTURE_MAX_LOD))
-        return;
     if (pname == GL_GENERATE_MIPMAP)
         return;
     if (pname == GL_TEXTURE_MAX_ANISOTROPY_EXT) {
@@ -2520,10 +2909,9 @@ static GLubyte* I_GLES_ExpandLegacyPixels(GLenum format, GLsizei width, GLsizei 
 }
 
 static GLint I_GLES_InternalFormat(GLint internalFormat, GLenum format) {
-    // Unsized formats on both feature levels, like GL4ES: OpenGL ES 2.0 requires
-    // the internal format to equal the format, and on OpenGL ES 3.0 a sized RGB8
-    // texture cannot receive glCopyTexSubImage2D from an RGB565 window surface.
-    if (g_level < 3 || format == GL_RGB || format == GL_RGBA)
+    // Unsized RGB and RGBA, like GL4ES: a sized RGB8 texture cannot receive
+    // glCopyTexSubImage2D from an RGB565 window surface.
+    if (format == GL_RGB || format == GL_RGBA)
         return (GLint)format;
     return internalFormat;
 }
@@ -2540,6 +2928,10 @@ void I_GLES_TexImage2D(GLenum target, GLint level, GLint internalFormat,
     }
     glTexImage2D(target, level, I_GLES_InternalFormat(internalFormat, format), width, height,
                  border, format, type, expanded ? expanded : pixels);
+    const GLubyte* rgba = expanded ? expanded : (const GLubyte*)pixels;
+    const boolean opaque = format == GL_RGB || format == GL_LUMINANCE ||
+        (format == GL_RGBA && type == GL_UNSIGNED_BYTE && rgba &&
+         I_GLES_PixelsOpaque(rgba, (size_t)width * (size_t)height));
     SDL_free(expanded);
 
     if (target == GL_TEXTURE_2D && level == 0) {
@@ -2548,6 +2940,7 @@ void I_GLES_TexImage2D(GLenum target, GLint level, GLint internalFormat,
             info->width = width;
             info->height = height;
             info->format = format;
+            info->opaque = opaque;
         }
         if (g_unit[g_active_unit].enabled)
             I_GLES_FixedChanged();
@@ -2564,14 +2957,47 @@ void I_GLES_TexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffs
     }
     glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type,
                     expanded ? expanded : pixels);
+    if (target == GL_TEXTURE_2D && level == 0) {
+        // an opaque texture stays opaque only under opaque texels
+        texture_info_t* info = I_GLES_TextureInfo(g_bound[g_active_unit], false);
+        const GLubyte* rgba = expanded ? expanded : (const GLubyte*)pixels;
+        if (info && info->opaque && !(format == GL_RGB || format == GL_LUMINANCE ||
+            (format == GL_RGBA && type == GL_UNSIGNED_BYTE && rgba &&
+             I_GLES_PixelsOpaque(rgba, (size_t)width * (size_t)height))))
+            info->opaque = false;
+    }
     SDL_free(expanded);
+}
+
+void I_GLES_NoteCompressedTexture(GLsizei width, GLsizei height, boolean opaque) {
+    // (gl_astc.cpp: ASTC LDR, base format RGBA, into the texture bound to the active unit)
+    texture_info_t* info = I_GLES_TextureInfo(g_bound[g_active_unit], true);
+    if (info) {
+        info->width = width;
+        info->height = height;
+        info->format = GL_RGBA;
+        info->opaque = opaque;
+    }
+    if (g_unit[g_active_unit].enabled)
+        I_GLES_FixedChanged();
 }
 
 void I_GLES_CopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
                               GLint x, GLint y, GLsizei width, GLsizei height) {
     // Screen captures for wipes read what is on screen: they do not open a frame,
-    // so they are never preceded by the clear at the start of one.
+    // so they are never preceded by the clear at the start of one. A copy ends the
+    // render pass; the engine copies the screen only when the frame's drawing with
+    // depth is over (the wipes: the last frame of a loop, each frame of the melt),
+    // so its depth is not written back, and the 2D drawn after it in the same frame
+    // does not load it again.
+    if (g_frame_open) {
+        const GLenum depth = GL_DEPTH;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
+    }
     glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+    texture_info_t* info = I_GLES_TextureInfo(g_bound[g_active_unit], false);
+    if (info)
+        info->opaque = false;   // (the window's alpha: not known)
 }
 
 void I_GLES_ActiveTexture(GLenum texture) {

@@ -307,23 +307,9 @@ byte* GL_GetScreenBuffer(int x, int y, int width, int height) {
 // GL, GLES and gl4es reads back.
 //
 
-boolean GL_GetThumbnail(byte* out, int size) {
-    byte* rgba;
-    int w = video_width;
-    int h = video_height;
+// size x size RGB, top row first, box-filtered down from w x h RGBA rows bottom up
+static void GL_ThumbnailFromRGBA(const byte* rgba, int w, int h, byte* out, int size) {
     int x, y, xx, yy;
-    int pack;
-
-    if(w <= 0 || h <= 0 || size <= 0) {
-        return false;
-    }
-
-    rgba = (byte*)Z_Malloc(w * h * 4, PU_STATIC, 0);
-
-    dglGetIntegerv(GL_PACK_ALIGNMENT, &pack);
-    dglPixelStorei(GL_PACK_ALIGNMENT, 4);
-    dglReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    dglPixelStorei(GL_PACK_ALIGNMENT, pack);
 
     for(y = 0; y < size; y++) {
         // gl's rows are bottom up
@@ -364,10 +350,52 @@ boolean GL_GetThumbnail(byte* out, int size) {
             o[2] = (byte)(b / n);
         }
     }
+}
 
+boolean GL_GetThumbnail(byte* out, int size) {
+    byte* rgba;
+    int w = video_width;
+    int h = video_height;
+    int pack;
+
+    if(w <= 0 || h <= 0 || size <= 0) {
+        return false;
+    }
+
+    rgba = (byte*)Z_Malloc(w * h * 4, PU_STATIC, 0);
+
+    dglGetIntegerv(GL_PACK_ALIGNMENT, &pack);
+    dglPixelStorei(GL_PACK_ALIGNMENT, 4);
+    dglReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    dglPixelStorei(GL_PACK_ALIGNMENT, pack);
+
+    GL_ThumbnailFromRGBA(rgba, w, h, out, size);
     Z_Free(rgba);
     return true;
 }
+
+#ifdef ANDROID
+//
+// GL_RequestThumbnail, GL_TakeThumbnail
+// The native renderer's thumbnail: the frame read at its end without a wait (I_GLES_RequestFrameRead), taken once
+// the GPU is done with it (wait: until it is, for a save)
+//
+
+void GL_RequestThumbnail(void) {
+    I_GLES_RequestFrameRead(video_width, video_height);
+}
+
+boolean GL_TakeThumbnail(byte* out, int size, boolean wait) {
+    GLsizei w = 0, h = 0;
+    const GLubyte* rgba = I_GLES_TakeFrameRead(wait, &w, &h);
+    if(!rgba) {
+        return false;
+    }
+    GL_ThumbnailFromRGBA(rgba, w, h, out, size);
+    I_GLES_ReleaseFrameRead();
+    return true;
+}
+#endif
 
 //
 // GL_SetTextureFilter
@@ -751,7 +779,7 @@ void GL_Init(void) {
     I_SectorCombiner_Init();
 
 #ifdef DOOM64_ASTC
-    // the PNG textures as ASTC on the OpenGL ES 3.2 path, as they always were on the OpenGL ES 2.0 one
-    GL_AstcInit(I_VideoUsesGLES2_0());
+    // the PNG textures as ASTC (core in OpenGL ES 3.2)
+    GL_AstcInit();
 #endif
 }

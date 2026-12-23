@@ -388,10 +388,45 @@ void M_ScreenShot(void) {
 static byte thumbnail_capture[SAVEGAMETBSIZE];
 static boolean thumbnail_captured = false;
 
+#ifdef ANDROID
+// The native renderer reads the screen back only at the end of a frame (a read in the middle of one would split its
+// render pass and load the screen again for the menus): the frame that captures leaves the menus and the console out
+// (M_ThumbnailCapturing, one frame later on screen) and the picture is taken once the GPU is done with it
+static boolean thumbnail_this_frame = false;   // this frame is the thumbnail
+static boolean thumbnail_pending = false;      // read, not taken yet
+
+boolean M_ThumbnailCapturing(void) {
+	return thumbnail_this_frame;
+}
+
+void M_ThumbnailFrameEnd(void) {
+	if (thumbnail_this_frame) {
+		thumbnail_this_frame = false;
+		thumbnail_pending = true;
+	}
+}
+
+static void M_TakeThumbnail(boolean wait) {
+	if (thumbnail_pending && GL_TakeThumbnail(thumbnail_capture, SAVEGAMETBTEXSIZE, wait)) {
+		thumbnail_pending = false;
+		thumbnail_captured = true;
+	}
+}
+
+void M_PollThumbnail(void) {
+	M_TakeThumbnail(false);
+}
+#endif
+
 void M_CaptureThumbnail(void) {
+#ifdef ANDROID
+	GL_RequestThumbnail();
+	thumbnail_this_frame = true;
+#else
 	if (GL_GetThumbnail(thumbnail_capture, SAVEGAMETBTEXSIZE)) {
 		thumbnail_captured = true;
 	}
+#endif
 }
 
 //
@@ -404,6 +439,9 @@ int M_CacheThumbNail(byte** data) {
 	byte* tbn;
 
 	tbn = Z_Calloc(SAVEGAMETBSIZE, PU_STATIC, 0);
+#ifdef ANDROID
+	M_TakeThumbnail(true);	// (a save right after the capture: the read is waited for)
+#endif
 	if (thumbnail_captured) {
 		SDL_memcpy(tbn, thumbnail_capture, SAVEGAMETBSIZE);
 	}

@@ -248,7 +248,7 @@ void WIPE_MeltScreen(void) {
 		}
 
 		//
-		// update screen buffer
+		// update screen buffer: the screen's own pixels, the corner the quads draw (GL_ScreenToTexture)
 		//
 		dglCopyTexSubImage2D(
 			GL_TEXTURE_2D,
@@ -257,8 +257,8 @@ void WIPE_MeltScreen(void) {
 			0,
 			0,
 			0,
-			padw,
-			padh
+			video_width,
+			video_height
 		);
 
 		GL_SwapBuffers();

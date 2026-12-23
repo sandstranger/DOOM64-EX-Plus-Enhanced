@@ -4395,6 +4395,10 @@ void M_QuickSave(void)
 void M_ThumbnailFrame(void) {
 	static boolean menutaken = false;
 
+#ifdef ANDROID
+	M_PollThumbnail();
+#endif
+
 	if (!menuactive) {
 		menutaken = false;
 	}

@@ -1,7 +1,7 @@
-// ASTC textures (Android, the OpenGL ES 3.2 path through NG-GL4ES): the PNG textures go to the GPU as ASTC LDR made
-// by the app's astc-encoder (app/src/main/jni/astcencsources), kept in a RAM and a disk cache (gl_texturecache.cpp)
-// and recorded by source, so that a texture is compressed once and the next loads take it without decoding its PNG.
-// The OpenGL ES 2.0 path (the legacy gl4es) uploads the PNGs as before. gl_astc.cpp; built when DOOM64_ASTC is.
+// ASTC textures (Android, the native OpenGL ES 3.2 renderer): the PNG textures go to the GPU as ASTC LDR made by
+// the app's astc-encoder (app/src/main/jni/astcencsources), kept in a RAM and a disk cache (gl_texturecache.cpp) and
+// recorded by source, so that a texture is compressed once and the next loads take it without decoding its PNG.
+// gl_astc.cpp; built when DOOM64_ASTC is.
 
 #ifndef __GL_ASTC_H__
 #define __GL_ASTC_H__
@@ -31,9 +31,9 @@ typedef struct {
 extern "C" {
 #endif
 
-// GL_Init, the context current: whether the textures go up as ASTC from now on (the OpenGL ES 3.2 path, a driver
-// that decodes ASTC LDR). Logs the decision and the encoder's settings.
-void GL_AstcInit(int useGLES2_0);
+// GL_Init, the context current: whether the textures go up as ASTC from now on (a driver that decodes ASTC LDR, core
+// in OpenGL ES 3.2). Logs the decision and the encoder's settings.
+void GL_AstcInit(void);
 // Whether the textures go up as ASTC (false once an upload failed: the rest go up uncompressed)
 int GL_AstcActive(void);
 // Whether the cache, and with it the records by source, is on (the launcher's setTextureCacheData)

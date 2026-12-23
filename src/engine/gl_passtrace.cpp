@@ -1747,6 +1747,14 @@ void PT_Stop() {
 
 } // anonymous namespace
 
+void readSettingsNow() {
+	readSettings();
+}
+
+int reportFrames() {
+	return g_traceFrames;
+}
+
 void contextReady() {
 	readSettings();
 	// the old context's hooks and counters are gone with it
@@ -1887,6 +1895,11 @@ extern "C" void GL_PassTraceEndFrame(void) {
 	gl_passtrace::endFrame();
 }
 
+extern "C" int GL_PassTraceFrames(void) {
+	gl_passtrace::readSettingsNow();
+	return gl_passtrace::reportFrames();
+}
+
 extern "C" void GL_PassTraceCommand(const char* name, const char* value) {
 	std::string text = name ? name : "";
 	if(value && *value) {
@@ -1901,6 +1914,10 @@ extern "C" void GL_PassTraceCommand(const char* name, const char* value) {
 extern "C" void GL_PassTraceContextReady(void) { }
 
 extern "C" void GL_PassTraceEndFrame(void) { }
+
+extern "C" int GL_PassTraceFrames(void) {
+	return 0;
+}
 
 extern "C" void GL_PassTraceCommand(const char* name, const char* value) {
 	(void)name;

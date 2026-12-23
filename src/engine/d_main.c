@@ -199,6 +199,9 @@ static void D_FinishDraw(void) {
 
 	// normal update
 	I_FinishUpdate();
+#ifdef ANDROID
+	M_ThumbnailFrameEnd();
+#endif
 
 	I_EndDisplay();
 
@@ -245,7 +248,9 @@ int D_MiniLoop(void (*start)(void), void (*stop)(void),
 					draw();
 					M_ThumbnailFrame();
 				}
-				D_DrawInterface();
+				if (!M_ThumbnailCapturing()) {	// (the frame of a save thumbnail: the view alone, read at its end)
+					D_DrawInterface();
+				}
 				I_ShaderUnBind();
 				D_FinishDraw();
 			}
@@ -342,7 +347,9 @@ int D_MiniLoop(void (*start)(void), void (*stop)(void),
 						draw();
 						M_ThumbnailFrame();
 					}
-					D_DrawInterface();
+					if (!M_ThumbnailCapturing()) {	// (the frame of a save thumbnail: the view alone, read at its end)
+						D_DrawInterface();
+					}
 					I_ShaderUnBind();
 					D_FinishDraw();
 				}
@@ -421,7 +428,9 @@ int D_MiniLoop(void (*start)(void), void (*stop)(void),
 			draw();
 			M_ThumbnailFrame();	// (the view before the menus go over it, for the saves)
 		}
-		D_DrawInterface();
+		if (!M_ThumbnailCapturing()) {	// (the frame of a save thumbnail: the view alone, read at its end)
+			D_DrawInterface();
+		}
 		I_ShaderUnBind();
 		D_FinishDraw();
 	freealloc:

@@ -88,6 +88,10 @@ void GL_CheckFillMode(void);
 void GL_SwapBuffers(void);
 byte* GL_GetScreenBuffer(int x, int y, int width, int height);
 boolean GL_GetThumbnail(byte* out, int size);
+#ifdef ANDROID
+void GL_RequestThumbnail(void);
+boolean GL_TakeThumbnail(byte* out, int size, boolean wait);
+#endif
 void GL_SetTextureFilter(void);
 void GL_SetOrtho(boolean stretch);
 void GL_ResetViewport(void);

@@ -110,7 +110,6 @@ int win_px_h = 0;
 #if ANDROID
 static int g_screenWidth = -1;
 static int g_screenHeight = -1;
-static bool g_useGLES2_0 = false;
 
 // (both set on the java side's thread, read on the game's: atomically)
 __attribute__((used)) __attribute__((visibility("default")))
@@ -118,26 +117,12 @@ void setScreenResolution (const int screenWidth, const int screenHeight){
     __atomic_store_n(&g_screenWidth, screenWidth, __ATOMIC_RELAXED);
     __atomic_store_n(&g_screenHeight, screenHeight, __ATOMIC_RELAXED);
 }
+// The launcher's choice of OpenGL ES version (JNA, every engine gets it): the native renderer is OpenGL ES 3.2 only
 __attribute__((used)) __attribute__((visibility("default")))
-void setUseGLES2_0State (const int useGLES2_0){    // (an int: JNA passes a java 'boolean' as a 32 bit int)
-    __atomic_store_n(&g_useGLES2_0, useGLES2_0 != 0, __ATOMIC_RELAXED);
-}
-
-// Whether the OpenGL ES 2.0 path renders (the legacy gl4es): it keeps the PNG textures uncompressed, the OpenGL ES 3.2
-// one (NG-GL4ES) has them as ASTC (gl_astc.cpp)
-int I_VideoUsesGLES2_0(void) {
-    return __atomic_load_n(&g_useGLES2_0, __ATOMIC_RELAXED) ? 1 : 0;
+void setUseGLES2_0State (const int useGLES2_0){
+    (void)useGLES2_0;
 }
 #endif
-
-int I_GetGLESVersion(void) {
-#ifdef ANDROID
-    /* Decided once when the context is created, never queried per call. */
-    return I_GLES_FeatureLevel();
-#else
-    return 0;
-#endif
-}
 
 void GL_OnResize(int w, int h);
 
@@ -314,12 +299,10 @@ void I_InitScreen(void) {
 	}
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
 #else
-    const bool useGLES2_0 = __atomic_load_n(&g_useGLES2_0, __ATOMIC_RELAXED);
-    SDL_Log(useGLES2_0 ? "Legacy OpenGL ES 2.0 is using for rendering" :
-            "OpenGL ES 3.2 is using for rendering");
+    // the native renderer: OpenGL ES 3.2 (vertex attribute binding, base vertex draws, GLSL ES 3.20)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, useGLES2_0 ? 2 : 3);
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, useGLES2_0 ? 0 : 2);				
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);				
 #endif
 
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 0);
@@ -435,24 +418,18 @@ void I_InitScreen(void) {
 #if ANDROID
     angle_blobcache_install("doom64_ex_plus_enhanced");
     if (!gladLoadGLES2Loader((GLADloadproc)SDL_GL_GetProcAddress)) {
-        SDL_Log("I_InitScreen: failed to load OpenGL ES 2.0/3.0 entry points");
+        SDL_Log("I_InitScreen: failed to load the OpenGL ES 3.2 entry points");
         I_ShutdownVideo();
         return;
     }
     gladWasLoaded = true;
     GL_PassTraceContextReady();	// (a trace that is on hooks glad's new entry points at once)
-    /* The OpenGL ES 2.0 mode stays a strict OpenGL ES 2.0 renderer even when the
-       driver hands out a newer context. */
-    const int requiredGLESVersion = g_useGLES2_0 ? 2 : 3;
-    if (GLVersion.major < requiredGLESVersion ||
-        !GLAD_GL_ES_VERSION_2_0 ||
-        (requiredGLESVersion >= 3 && !GLAD_GL_ES_VERSION_3_0)) {
-        SDL_Log("I_InitScreen: requested GLES %d.0 but context reports GLES %d.%d",
-                requiredGLESVersion, GLVersion.major, GLVersion.minor);
-        I_ShutdownVideo();
+    if (!GLAD_GL_ES_VERSION_3_2) {
+        I_Error("I_InitScreen: OpenGL ES 3.2 is needed, the context is OpenGL ES %d.%d",
+                GLVersion.major, GLVersion.minor);
         return;
     }
-    if (!I_GLES_Initialize(requiredGLESVersion)) {
+    if (!I_GLES_Initialize()) {
         SDL_Log("I_InitScreen: native GLES backend initialization failed");
         I_ShutdownVideo();
         return;
