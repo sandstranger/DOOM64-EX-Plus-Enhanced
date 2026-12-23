@@ -119,6 +119,34 @@ Uint64			rendertic_step;
 Uint64			rendertic_next;
 const float     rendertic_msec = 100 * TICRATE / 100000.0f;
 
+#ifdef ANDROID
+// The launcher's frame pacing target (setTargetFPS, JNA, before the start): Swappy presents that many frames a second,
+// the game draws no more of them (the frame loop drew as many as it could, waiting a millisecond between them).
+// 0: no cap.
+static int s_targetFps = 0;
+static Uint64 s_nextFrameNS = 0;
+
+__attribute__((used)) __attribute__((visibility("default")))
+void setTargetFPS(const int targetFPS) {
+	__atomic_store_n(&s_targetFps, targetFPS > 0 ? targetFPS : 0, __ATOMIC_RELAXED);
+}
+
+// whether a frame is due now: each one a period after the last, a frame late by more than one starts the count again
+static boolean I_FrameDue(void) {
+	const int target = __atomic_load_n(&s_targetFps, __ATOMIC_RELAXED);
+	if (target <= 0) {
+		return true;
+	}
+	const Uint64 period = SDL_NS_PER_SECOND / (Uint64)target;
+	const Uint64 now = SDL_GetTicksNS();
+	if (now < s_nextFrameNS) {
+		return false;
+	}
+	s_nextFrameNS = (s_nextFrameNS && now < s_nextFrameNS + period) ? s_nextFrameNS + period : now + period;
+	return true;
+}
+#endif
+
 //
 // I_StartDisplay
 //
@@ -129,6 +157,12 @@ boolean I_StartDisplay(void) {
 	if (InDisplay) {
 		return false;
 	}
+
+#ifdef ANDROID
+	if (!I_FrameDue()) {
+		return false;
+	}
+#endif
 
 	start_displaytime = SDL_GetTicks();
 	InDisplay = true;
