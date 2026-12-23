@@ -146,6 +146,14 @@ void dglDrawGeometry(int count, vtx_t* vtx) {
 }
 
 //
+// dglDropGeometry: the triangles given since the last draw are not drawn
+//
+
+void dglDropGeometry(void) {
+	indicecnt = 0;
+}
+
+//
 // dglViewFrustum
 //
 

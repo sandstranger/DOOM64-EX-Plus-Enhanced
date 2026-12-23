@@ -75,8 +75,14 @@ void        GL_BindDummyTexture(void);
 void        GL_UpdateEnvTexture(rcolor color);
 void        GL_BindEnvTexture(void);
 dtexture    GL_ScreenToTexture(void);
+void        GL_ScreenTextureSize(int* width, int* height);
+#ifdef ANDROID
+dtexture    GL_BeginScreenTexture(void);
+void        GL_EndScreenTexture(void);
+#endif
 int			GL_WorldTextureIsTranslucent(int texnum);
 int			GL_WorldTextureIsMasked(int texnum);
+int			GL_WorldTextureDrawnOpaque(int texnum);
 void		GL_WorldTextureEnsureClassified(int texnum);
 int			GL_GetGfxIdForLump(int lump);
 void		GL_Env_RGB_Modulate_Alpha_FromTexture(void);

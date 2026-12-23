@@ -105,6 +105,25 @@ static int SortCompareTranslucencyDistance(const void* a, const void* b) {
     return 0;
 }
 
+// An entry of the second loop that is not translucent is one an opaque run left there: the first loop draws a
+// run of entries of one texture at the run's last entry and marks only that one drawn. Drawn again, blended over
+// itself, it changes nothing where its texture's texels and its vertices are all opaque (alpha 1 over itself
+// puts back the color it has; a wall fails its depth test against itself): only its cost is left (a flat's
+// whole surface shaded and blended a second time).
+static int DL_OpaqueRepeat(const vtxlist_t* item, int count) {
+    int i;
+
+    if (!GL_WorldTextureDrawnOpaque(item->texid & 0xffff)) {
+        return 0;
+    }
+    for (i = 0; i < count; i++) {
+        if (drawVertex[i].a != 0xff) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static inline int is_translucent_entry(int tag, const vtxlist_t* item) {
     if (tag == DLT_SPRITE)
         return 0;
@@ -411,6 +430,13 @@ void DL_ProcessDrawList(int tag, boolean(*procfunc)(vtxlist_t*, int*)) {
                     if (!procfunc(head, &drawcount)) {
                         continue;
                     }
+                }
+
+                if (!is_translucent_entry(tag, head) && DL_OpaqueRepeat(head, drawcount)) {
+                    dglDropGeometry();
+                    drawcount = 0;
+                    head->data = NULL;
+                    continue;
                 }
 
                 // Bind world texture for this translucent entry

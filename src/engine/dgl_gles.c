@@ -564,19 +564,20 @@ static const char g_world_fragment[] =
     // N64 3-point filter: three of the four nearest texels, the triangle the
     // sample falls into decides which. The position in the texel and the
     // triangle are highp as on the desktop: in mediump (fp16 on Mali) the
-    // triangle flips near the diagonal and picks other texels.
+    // triangle flips near the diagonal and picks other texels. Three fetches:
+    // the triangle's corner (c00 below the diagonal, c11 above it) and the two
+    // texels both triangles share, weighted as the desktop's triA / triB.
     "    HIGHP vec2 texSize = 1.0 / uTexel;\n"
     "    HIGHP vec2 p = vUV * texSize - 0.5;\n"
     "    HIGHP vec2 ip = floor(p);\n"
     "    HIGHP vec2 f = p - ip;\n"
     "    HIGHP vec2 baseUV = (ip + 0.5) / texSize;\n"
-    "    vec4 c00 = TEXTURE(uTex0, baseUV);\n"
+    "    HIGHP float upper = step(1.0, f.x + f.y);\n"
     "    vec4 c10 = TEXTURE(uTex0, baseUV + vec2(uTexel.x, 0.0));\n"
     "    vec4 c01 = TEXTURE(uTex0, baseUV + vec2(0.0, uTexel.y));\n"
-    "    vec4 c11 = TEXTURE(uTex0, baseUV + uTexel);\n"
-    "    vec4 triA = c00 + f.x * (c10 - c00) + f.y * (c01 - c00);\n"
-    "    vec4 triB = c11 + (1.0 - f.x) * (c01 - c11) + (1.0 - f.y) * (c10 - c11);\n"
-    "    vec4 col = mix(triA, triB, step(1.0, f.x + f.y)) * vColor;\n"
+    "    vec4 corner = TEXTURE(uTex0, baseUV + uTexel * upper);\n"
+    "    HIGHP vec2 w = mix(f, 1.0 - f.yx, upper);\n"
+    "    vec4 col = (corner + w.x * (c10 - corner) + w.y * (c01 - corner)) * vColor;\n"
     "#endif\n"
     "    vec3 rgb = col.rgb;\n"
     "#if PASS == 1\n"
@@ -1721,6 +1722,11 @@ void I_GLES_Clear(GLbitfield mask) {
         return;
     }
     glClear(mask);
+}
+
+boolean I_GLES_FrameStarted(void) {
+    // (a read requested now waits for a frame that draws: an empty one is neither shown nor read)
+    return !g_active || g_frame_open;
 }
 
 void I_GLES_EndFrame(void) {
@@ -2998,6 +3004,60 @@ void I_GLES_CopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint y
     texture_info_t* info = I_GLES_TextureInfo(g_bound[g_active_unit], false);
     if (info)
         info->opaque = false;   // (the window's alpha: not known)
+}
+
+//
+// Texture targets
+//
+// A screen the wipes start from is drawn into its texture directly: copying it out of
+// the window would end the window's render pass in the middle of a frame (and store
+// the window only for the copy to read it again).
+//
+
+static GLuint g_target_framebuffer = 0;
+static GLuint g_target_depth = 0;
+static boolean g_target_window_frame_open = false;
+
+boolean I_GLES_BeginTextureTarget(GLuint texture, GLsizei width, GLsizei height) {
+    if (!g_active || !texture || width <= 0 || height <= 0)
+        return false;
+    I_GLES_EndTextureTarget();
+    glGenFramebuffers(1, &g_target_framebuffer);
+    glGenRenderbuffers(1, &g_target_depth);
+    glBindRenderbuffer(GL_RENDERBUFFER, g_target_depth);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_target_framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_target_depth);
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        SDL_Log("DGL GLES: texture target framebuffer incomplete (0x%x)", status);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &g_target_framebuffer);
+        glDeleteRenderbuffers(1, &g_target_depth);
+        g_target_framebuffer = g_target_depth = 0;
+        return false;
+    }
+    // The target's pass opens as a frame does: its first clear or draw clears all of
+    // it (nothing loaded); the window's frame state comes back at the end.
+    g_target_window_frame_open = g_frame_open;
+    g_frame_open = false;
+    return true;
+}
+
+void I_GLES_EndTextureTarget(void) {
+    if (!g_target_framebuffer)
+        return;
+    if (g_frame_open) {
+        const GLenum depth = GL_DEPTH_ATTACHMENT;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &depth);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &g_target_framebuffer);
+    glDeleteRenderbuffers(1, &g_target_depth);
+    g_target_framebuffer = g_target_depth = 0;
+    g_frame_open = g_target_window_frame_open;
 }
 
 void I_GLES_ActiveTexture(GLenum texture) {

@@ -351,20 +351,21 @@ void M_LoadDefaults(void) {
 
 #
 
-void M_ScreenShot(void) {
+static void M_WriteScreenShot(byte* buff, int width, int height) {
 	filepath_t name;
-	byte* buff;
 	byte* png;
 	int size = 0;
 
 	for (int i = 0; ; i++) {
-		if (i == 1000) return;
+		if (i == 1000) {
+			Z_Free(buff);
+			return;
+		}
 		SDL_snprintf(name, MAX_PATH, "%ssshot%03d.png", I_GetUserDir(), i);
 		if (!M_FileExists(name)) break;
 	}
 
-	buff = GL_GetScreenBuffer(0, 0, video_width, video_height);
-	png = I_PNGCreate(video_width, video_height, buff, &size); // buff is freed by I_PNGCreate
+	png = I_PNGCreate(width, height, buff, &size); // buff is freed by I_PNGCreate
 
 	if (png && M_WriteFile(name, png, size)) {
 		I_Printf("Saved screenshot: %s\n", name);
@@ -376,6 +377,47 @@ void M_ScreenShot(void) {
 	Z_Free(png);
 	
 }
+
+#ifdef ANDROID
+// The native renderer reads the screen at the end of a frame (M_ThumbnailFrameEnd polls): a screenshot is called
+// between frames, where the window, past its swap, holds nothing defined on a tile-based GPU. One read at a time:
+// a save thumbnail's goes first, the screenshot asks again after it.
+static enum { SHOT_NONE, SHOT_WANTED, SHOT_READING } screenshot_state = SHOT_NONE;
+static boolean thumbnail_this_frame;
+static boolean thumbnail_pending;
+
+void M_ScreenShot(void) {
+	if (screenshot_state == SHOT_NONE) {
+		screenshot_state = SHOT_WANTED;
+	}
+}
+
+static void M_PollScreenShot(void) {
+	if (thumbnail_this_frame || thumbnail_pending) {
+		if (screenshot_state == SHOT_READING) {
+			screenshot_state = SHOT_WANTED;	// (the thumbnail's read took its place)
+		}
+		return;
+	}
+	if (screenshot_state == SHOT_WANTED) {
+		GL_RequestThumbnail();		// (the next frame that draws, read at its end)
+		screenshot_state = SHOT_READING;
+	}
+	else if (screenshot_state == SHOT_READING) {
+		int width = 0, height = 0;
+		byte* buff = GL_TakeScreenRead(false, &width, &height);
+
+		if (buff) {
+			screenshot_state = SHOT_NONE;
+			M_WriteScreenShot(buff, width, height);
+		}
+	}
+}
+#else
+void M_ScreenShot(void) {
+	M_WriteScreenShot(GL_GetScreenBuffer(0, 0, video_width, video_height), video_width, video_height);
+}
+#endif
 
 //
 // M_CaptureThumbnail
@@ -393,7 +435,7 @@ static boolean thumbnail_captured = false;
 // render pass and load the screen again for the menus): the frame that captures leaves the menus and the console out
 // (M_ThumbnailCapturing, one frame later on screen) and the picture is taken once the GPU is done with it
 static boolean thumbnail_this_frame = false;   // this frame is the thumbnail
-static boolean thumbnail_pending = false;      // read, not taken yet
+static boolean thumbnail_pending = false;      // read, not taken yet (both declared with M_ScreenShot)
 
 boolean M_ThumbnailCapturing(void) {
 	return thumbnail_this_frame;
@@ -404,6 +446,7 @@ void M_ThumbnailFrameEnd(void) {
 		thumbnail_this_frame = false;
 		thumbnail_pending = true;
 	}
+	M_PollScreenShot();
 }
 
 static void M_TakeThumbnail(boolean wait) {

@@ -91,6 +91,7 @@ boolean GL_GetThumbnail(byte* out, int size);
 #ifdef ANDROID
 void GL_RequestThumbnail(void);
 boolean GL_TakeThumbnail(byte* out, int size, boolean wait);
+byte* GL_TakeScreenRead(boolean wait, int* width, int* height);
 #endif
 void GL_SetTextureFilter(void);
 void GL_SetOrtho(boolean stretch);

@@ -50,10 +50,21 @@ void WIPE_CaptureDrawer(void (*draw)(void)) {
 	if (!draw) {
 		return;
 	}
+#ifdef ANDROID
+	// drawn into the texture itself: a copy out of the window would end its render pass
+	GL_UnloadTexture(&wipeStartTexture);
+	wipeStartTexture = GL_BeginScreenTexture();
+	I_ShaderBind();
+	draw();
+	I_ShaderUnBind();
+	GL_EndScreenTexture();
+	curtexture = cursprite = curgfx = -1;
+#else
 	I_ShaderBind();
 	draw();
 	I_ShaderUnBind();
 	WIPE_CaptureScreen();
+#endif
 }
 
 //
@@ -104,8 +115,7 @@ static void WIPE_FadeTexture(int fadetics) {
 
 	wipeFadeAlpha = 0xff;
 
-	padw = GL_PadTextureDims(video_width);
-	padh = GL_PadTextureDims(video_height);
+	GL_ScreenTextureSize(&padw, &padh);
 
 	GL_SetState(GLSTATE_BLEND, 1);
 	dglEnable(GL_TEXTURE_2D);
@@ -197,8 +207,7 @@ void WIPE_MeltScreen(void) {
 
 	wipeMeltTexture = WIPE_StartTexture();
 
-	padw = GL_PadTextureDims(video_width);
-	padh = GL_PadTextureDims(video_height);
+	GL_ScreenTextureSize(&padw, &padh);
 
 	GL_SetState(GLSTATE_BLEND, 1);
 	dglEnable(GL_TEXTURE_2D);

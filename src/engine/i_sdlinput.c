@@ -1461,6 +1461,13 @@ static float GetDisplayRefreshRate(void) {
 void I_FinishUpdate(void) {
 	I_UpdateGrab();
 #ifdef ANDROID
+	if (!I_GLES_FrameStarted()) {
+		// nothing was cleared or drawn since the last swap (the last frame of a loop that ends: its drawer is
+		// skipped): a tile-based GPU keeps no contents across a swap, presenting it would show an undefined
+		// surface. The screen keeps the last frame.
+		BusyDisk = false;
+		return;
+	}
 	I_GLES_EndFrame();
 	if (!SwappySwapBuffers()){
 		SDL_GL_SwapWindow(window);

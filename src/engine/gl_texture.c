@@ -96,6 +96,7 @@ static gl_env_state_t gl_env_state[GL_MAX_TEX_UNITS];
 static int curunit = -1;
 static unsigned char* g_tex_is_masked = NULL;
 static unsigned char* g_tex_is_translucent = NULL;
+static unsigned char* g_tex_is_opaque = NULL;	// every texel's alpha 255
 static int            g_tex_num_alloc = 0;
 
 extern void I_ShaderSetTextureSize(int w, int h);
@@ -267,9 +268,13 @@ static void GL_WorldTexEnsureCapacity(void)
 
 		if (g_tex_is_translucent)
 			Z_Free(g_tex_is_translucent);
+
+		if (g_tex_is_opaque)
+			Z_Free(g_tex_is_opaque);
 	}
 	g_tex_is_masked = (unsigned char*)Z_Calloc(numtextures, PU_STATIC, NULL);
 	g_tex_is_translucent = (unsigned char*)Z_Calloc(numtextures, PU_STATIC, NULL);
+	g_tex_is_opaque = (unsigned char*)Z_Calloc(numtextures, PU_STATIC, NULL);
 	g_tex_num_alloc = numtextures;
 }
 
@@ -292,6 +297,7 @@ static void GL_WorldTexClassify(int texnum)
 			g_tex_is_translucent[texnum] = (unsigned char)hasMid;
 			g_tex_is_masked[texnum] = (unsigned char)(!hasMid &&
 				(info.alphaClass & (GLASTC_ALPHA_ZERO | GLASTC_ALPHA_FULL)) != 0);
+			g_tex_is_opaque[texnum] = (unsigned char)(info.alphaClass == GLASTC_ALPHA_FULL);
 			return;
 		}
 	}
@@ -322,6 +328,7 @@ static void GL_WorldTexClassify(int texnum)
 	}
 	g_tex_is_translucent[texnum] = (unsigned char)hasMid;
 	g_tex_is_masked[texnum] = (unsigned char)(!hasMid && (has0 || has255));
+	g_tex_is_opaque[texnum] = (unsigned char)(has255 && !has0 && !hasMid);
 
 	Z_Free(png);
 }
@@ -337,6 +344,16 @@ int GL_WorldTextureIsTranslucent(int texnum)
 	GL_WorldTextureEnsureClassified(texnum);
 	return (g_tex_is_translucent && texnum >= 0 && texnum < numtextures)
 		? g_tex_is_translucent[texnum] : 0;
+}
+
+// whether every texel of the texture a world entry of texnum draws (its animation's frame) is opaque
+int GL_WorldTextureDrawnOpaque(int texnum)
+{
+	if (texnum < 0 || texnum >= numtextures)
+		return 0;
+	texnum = texturetranslation[texnum];
+	GL_WorldTextureEnsureClassified(texnum);
+	return (g_tex_is_opaque && texnum >= 0 && texnum < numtextures) ? g_tex_is_opaque[texnum] : 0;
 }
 
 int GL_WorldTextureIsMasked(int texnum)
@@ -848,7 +865,24 @@ void GL_BindSpriteTexture(int spritenum, int pal) {
 // GL_ScreenToTexture
 //
 
-dtexture GL_ScreenToTexture(void) {
+//
+// GL_ScreenTextureSize
+// The size of a texture holding the screen (the wipes draw its video_width x video_height corner): padded to
+// powers of two on the desktop, the window's own on Android (OpenGL ES 3.2 needs no padding, and the screen is
+// drawn into it there: GL_BeginScreenTexture)
+//
+
+void GL_ScreenTextureSize(int* width, int* height) {
+#ifdef ANDROID
+	*width = video_width;
+	*height = video_height;
+#else
+	*width = GL_PadTextureDims(video_width);
+	*height = GL_PadTextureDims(video_height);
+#endif
+}
+
+static dtexture GL_NewScreenTexture(void) {
 	dtexture id;
 	int width;
 	int height;
@@ -863,8 +897,7 @@ dtexture GL_ScreenToTexture(void) {
 	dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 
-	width = GL_PadTextureDims(video_width);
-	height = GL_PadTextureDims(video_height);
+	GL_ScreenTextureSize(&width, &height);
 
 	dglTexImage2D(
 		GL_TEXTURE_2D,
@@ -877,6 +910,53 @@ dtexture GL_ScreenToTexture(void) {
 		GL_UNSIGNED_BYTE,
 		0
 	);
+
+	return id;
+}
+
+#ifdef ANDROID
+//
+// GL_BeginScreenTexture
+// What is drawn until GL_EndScreenTexture goes into a new screen texture (as GL_ScreenToTexture would have
+// copied it out of the window), in a render pass of its own: no copy ending the window's pass, no window
+// stored for it. Falls back to drawing into the window and copying it when the framebuffer cannot be made.
+//
+
+static dtexture screenTextureTarget = 0;
+static boolean screenTextureDrawn = false;
+
+dtexture GL_BeginScreenTexture(void) {
+	dtexture id = GL_NewScreenTexture();
+	int width;
+	int height;
+
+	GL_ScreenTextureSize(&width, &height);
+	dglBindTexture(GL_TEXTURE_2D, 0);	// (never sampled while it is drawn into)
+	curtexture = cursprite = curgfx = -1;
+	screenTextureTarget = id;
+	screenTextureDrawn = I_GLES_BeginTextureTarget(id, width, height);
+	return id;
+}
+
+void GL_EndScreenTexture(void) {
+	if (!screenTextureTarget) {
+		return;
+	}
+	if (screenTextureDrawn) {
+		I_GLES_EndTextureTarget();
+	}
+	else {
+		dglBindTexture(GL_TEXTURE_2D, screenTextureTarget);
+		dglCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, video_width, video_height);
+	}
+	screenTextureTarget = 0;
+	screenTextureDrawn = false;
+	curtexture = cursprite = curgfx = -1;
+}
+#endif
+
+dtexture GL_ScreenToTexture(void) {
+	dtexture id = GL_NewScreenTexture();
 
 	// the screen's own pixels: the wipes draw the texture's video_width x video_height corner (past the window, a
 	// copy reads nothing defined and only costs bandwidth)

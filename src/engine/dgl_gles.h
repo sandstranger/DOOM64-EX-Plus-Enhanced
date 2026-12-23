@@ -372,6 +372,13 @@ void I_GLES_TexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffs
                           GLenum type, const GLvoid* pixels);
 void I_GLES_CopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
                               GLint x, GLint y, GLsizei width, GLsizei height);
+/* What is drawn until I_GLES_EndTextureTarget goes into the texture (with a depth buffer of its own) instead of
+   the window: a render pass of its own, cleared whole at its start, its depth not written back. False when the
+   framebuffer cannot be made (nothing changed) */
+/* Whether anything was cleared or drawn in the window since the last swap */
+boolean I_GLES_FrameStarted(void);
+boolean I_GLES_BeginTextureTarget(GLuint texture, GLsizei width, GLsizei height);
+void I_GLES_EndTextureTarget(void);
 /* A compressed image (gl_astc.cpp) went into the texture bound to the active unit: its size and whether every
    texel is opaque */
 void I_GLES_NoteCompressedTexture(GLsizei width, GLsizei height, boolean opaque);

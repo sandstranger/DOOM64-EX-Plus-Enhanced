@@ -395,6 +395,38 @@ boolean GL_TakeThumbnail(byte* out, int size, boolean wait) {
     I_GLES_ReleaseFrameRead();
     return true;
 }
+
+//
+// GL_TakeScreenRead
+// The screen read at the end of a frame (GL_RequestThumbnail's read) as GL_GetScreenBuffer gives it: RGB, the
+// top row first, Z_Calloc'd. NULL while the GPU is not done with it.
+//
+
+byte* GL_TakeScreenRead(boolean wait, int* width, int* height) {
+    GLsizei w = 0, h = 0;
+    const GLubyte* rgba = I_GLES_TakeFrameRead(wait, &w, &h);
+    byte* data;
+    int x;
+    int y;
+
+    if(!rgba) {
+        return NULL;
+    }
+    data = (byte*)Z_Calloc((size_t)w * h * 3, PU_STATIC, 0);
+    for(y = 0; y < h; y++) {
+        const GLubyte* src = rgba + (size_t)y * w * 4;
+        byte* dst = data + (size_t)(h - 1 - y) * w * 3;
+        for(x = 0; x < w; x++) {
+            dst[x * 3 + 0] = src[x * 4 + 0];
+            dst[x * 3 + 1] = src[x * 4 + 1];
+            dst[x * 3 + 2] = src[x * 4 + 2];
+        }
+    }
+    I_GLES_ReleaseFrameRead();
+    *width = w;
+    *height = h;
+    return data;
+}
 #endif
 
 //
