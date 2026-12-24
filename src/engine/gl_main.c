@@ -378,11 +378,15 @@ boolean GL_GetThumbnail(byte* out, int size) {
 //
 // GL_RequestThumbnail, GL_TakeThumbnail
 // The native renderer's thumbnail: the frame read at its end without a wait (I_GLES_RequestFrameRead), taken once
-// the GPU is done with it (wait: until it is, for a save)
+// the GPU is done with it (wait: now, for a save in the very frames after the capture)
 //
 
 void GL_RequestThumbnail(void) {
     I_GLES_RequestFrameRead(video_width, video_height);
+}
+
+boolean GL_ThumbnailPending(void) {
+    return I_GLES_FrameReadPending();
 }
 
 boolean GL_TakeThumbnail(byte* out, int size, boolean wait) {

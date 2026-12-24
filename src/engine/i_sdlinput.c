@@ -1472,6 +1472,7 @@ void I_FinishUpdate(void) {
 	if (!SwappySwapBuffers()){
 		SDL_GL_SwapWindow(window);
 	}
+	I_GLES_FramePresented();	// (the frame's fence, after its swap: no render pass is open here)
 #else
 	SDL_GL_SwapWindow(window);
 	dglFinish();

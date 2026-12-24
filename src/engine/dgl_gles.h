@@ -292,11 +292,16 @@ const GLubyte* I_GLES_GetString(GLenum name);
 
 /* Tile-based GPUs: call right before every buffer swap. */
 void I_GLES_EndFrame(void);
+/* And right after it, where no render pass is open: the frame's fence and the one question a frame about the frames
+   before it (no flush, no wait). The stream's slots and the frame read back go by that. */
+void I_GLES_FramePresented(void);
 
 /* The frame read back without a wait (the save thumbnails): asked during a frame, read at its end (I_GLES_EndFrame);
-   the RGBA pixels, bottom row first, once the GPU is done (wait: until it is), NULL before that; valid until
-   I_GLES_ReleaseFrameRead */
+   the RGBA pixels, bottom row first, once the GPU is done with that frame, NULL before that (wait: now, the map of
+   the buffer waits for the read); valid until I_GLES_ReleaseFrameRead. I_GLES_FrameReadPending: a read is asked
+   for or not taken yet. */
 void I_GLES_RequestFrameRead(GLsizei width, GLsizei height);
+boolean I_GLES_FrameReadPending(void);
 const GLubyte* I_GLES_TakeFrameRead(boolean wait, GLsizei* width, GLsizei* height);
 void I_GLES_ReleaseFrameRead(void);
 

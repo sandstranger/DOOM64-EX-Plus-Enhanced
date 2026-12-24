@@ -450,14 +450,24 @@ void M_ThumbnailFrameEnd(void) {
 }
 
 static void M_TakeThumbnail(boolean wait) {
-	if (thumbnail_pending && GL_TakeThumbnail(thumbnail_capture, SAVEGAMETBTEXSIZE, wait)) {
+	if (!thumbnail_pending) {
+		return;
+	}
+	if (GL_TakeThumbnail(thumbnail_capture, SAVEGAMETBTEXSIZE, wait)) {
 		thumbnail_pending = false;
 		thumbnail_captured = true;
+	}
+	else if (!GL_ThumbnailPending()) {
+		thumbnail_pending = false;	// (the read failed: no picture, and nobody waits for one)
 	}
 }
 
 void M_PollThumbnail(void) {
 	M_TakeThumbnail(false);
+}
+
+boolean M_ThumbnailReading(void) {
+	return thumbnail_this_frame || thumbnail_pending;
 }
 #endif
 
@@ -483,7 +493,9 @@ int M_CacheThumbNail(byte** data) {
 
 	tbn = Z_Calloc(SAVEGAMETBSIZE, PU_STATIC, 0);
 #ifdef ANDROID
-	M_TakeThumbnail(true);	// (a save right after the capture: the read is waited for)
+	// (a save in the very frames after the capture takes the picture now; the menu's saves come long after
+	// it and the quick save comes back for it, M_ThumbnailFrame: both find it taken)
+	M_TakeThumbnail(true);
 #endif
 	if (thumbnail_captured) {
 		SDL_memcpy(tbn, thumbnail_capture, SAVEGAMETBSIZE);

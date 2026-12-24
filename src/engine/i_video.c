@@ -456,10 +456,11 @@ void I_InitScreen(void) {
 
     SDL_ShowWindow(window);
 #ifdef ANDROID
-    I_GLES_EndFrame();	// (the frame's end as every other's: depth not written back, the stream slot fenced)
+    I_GLES_EndFrame();	// (the frame's end as every other's: depth not written back)
     if (!SwappySwapBuffers()){
         SDL_GL_SwapWindow(window);
     }
+    I_GLES_FramePresented();
 #else
     SDL_GL_SwapWindow(window);
 #endif

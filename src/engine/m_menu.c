@@ -4394,8 +4394,11 @@ void M_QuickSave(void)
 
 void M_ThumbnailFrame(void) {
 	static boolean menutaken = false;
-
 #ifdef ANDROID
+	// The quick save's view is read back behind its frame: the save is made once the picture is there, a few
+	// frames later. Saving at once had to wait for the GPU (a flushed fence, up to five seconds).
+	static boolean quicksave_reading = false;
+
 	M_PollThumbnail();
 #endif
 
@@ -4405,8 +4408,18 @@ void M_ThumbnailFrame(void) {
 
 	if (gamestate != GS_LEVEL) {
 		quicksave_pending = false;
+#ifdef ANDROID
+		quicksave_reading = false;
+#endif
 		return;
 	}
+
+#ifdef ANDROID
+	if (quicksave_reading && !M_ThumbnailReading()) {
+		quicksave_reading = false;
+		G_SaveGame(QUICKSAVESLOT, "quicksave");
+	}
+#endif
 
 	if (quicksave_pending || (menuactive && !menutaken)) {
 		M_CaptureThumbnail();
@@ -4417,7 +4430,11 @@ void M_ThumbnailFrame(void) {
 
 	if (quicksave_pending) {
 		quicksave_pending = false;
+#ifdef ANDROID
+		quicksave_reading = true;
+#else
 		G_SaveGame(QUICKSAVESLOT, "quicksave");
+#endif
 	}
 }
 

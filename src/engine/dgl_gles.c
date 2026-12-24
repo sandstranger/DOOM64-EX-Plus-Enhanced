@@ -79,10 +79,13 @@
 #define GLES_IMMEDIATE_VERTICES 4096
 #define GLES_MAX_PROGRAMS       512
 
-// The stream: GLES_STREAM_SLOTS slots, one a frame, each written again after the
-// fence of its frame GLES_STREAM_SLOTS frames ago passed. A frame that needs more
-// than its slot moves the stream to a buffer with slots twice as large.
+// The stream: GLES_STREAM_SLOTS slots, one a frame, each written again
+// GLES_STREAM_SLOTS frames later if the GPU is done with the frame that wrote it
+// (the frame fences), in a new buffer if it is not. A frame that needs more than
+// its slot moves the stream to a buffer with slots twice as large.
 #define GLES_STREAM_SLOTS       4
+// Fences of presented frames the GPU has not passed yet (the swaps let two or three through)
+#define GLES_FRAME_FENCES       8
 #define GLES_STREAM_SLOT_SIZE   (1024 * 1024)
 
 //
@@ -243,9 +246,38 @@ static struct {
     unsigned frames, draws, alphaTested, alphaDropped, notDrawn;
 } g_drawstats;               // the vertex format of every draw, binding 0 and the element buffer
 
+//
+// Frame fences: which frames the GPU is done with
+//
+// A tile GPU renders a frame when it is swapped. Asking about the frame inside its
+// render pass is either a flush (the pass is cut in two: the tiles are stored, then
+// loaded again) or a wait for work nobody submitted. So there is one fence a
+// presented frame, made right after its swap, where no render pass is open (under
+// ANGLE it takes the serial of what the swap submitted, a native driver sends it
+// with the next swap), and the fences are asked once a frame at the same place,
+// oldest first: glClientWaitSync without a timeout (it returns at once) and without
+// GL_SYNC_FLUSH_COMMANDS_BIT (it submits nothing). Nothing waits for the GPU: who
+// finds its frame not done takes another buffer (the stream) or asks again in a
+// later frame (the frame read back).
+//
+
+static struct {
+    GLsync             fence[GLES_FRAME_FENCES];
+    unsigned long long frames[GLES_FRAME_FENCES];   // frames issued before the fence
+    int                count;
+    unsigned long long frame;           // the frame being issued: frames swapped so far
+    unsigned long long fenced;          // the frames below this number have a fence behind them
+    unsigned long long doneBefore;      // the GPU is done with the frames below this number
+} g_framefences;
+
+// The GPU is done with a frame, as of the last swap
+static boolean I_GLES_FrameDone(unsigned long long frame) {
+    return frame < g_framefences.doneBefore;
+}
+
 typedef struct retired_s {
     GLuint  buffer;
-    GLsync  fence;                      // after its last use, NULL: set at the end of the frame
+    unsigned long long lastFrame;       // the last frame whose draws read it
     struct retired_s* next;
 } retired_t;
 
@@ -255,14 +287,16 @@ static struct {
     char*     mapping;                  // the persistent mapping of the whole buffer
     char*     staging;                  // without buffer storage: the slot's bytes, written through a map a flush
     size_t    slotSize;
-    unsigned  frame;                    // frames ended
+    unsigned  frame;                    // frames ended that wrote into the stream
     int       slot;
-    boolean   begun;                    // the frame's slot is waited for
-    boolean   used;                     // the frame wrote into its slot: its end fences it
+    boolean   begun;                    // the frame has its slot
+    boolean   used;                     // the frame wrote into its slot
     size_t    head;                     // next free byte (in the buffer) of the frame's slot
     size_t    dirtyBegin, dirtyEnd;     // written, not flushed yet
-    GLsync    fences[GLES_STREAM_SLOTS];
-    retired_t* retired;                 // buffers left behind by a growth, deleted once fenced
+    unsigned long long slotFrame[GLES_STREAM_SLOTS];    // the frame that wrote the slot last
+    boolean   slotWritten[GLES_STREAM_SLOTS];           // slotFrame is one
+    unsigned  renewed;                  // times a slot was still read by the GPU (for the log)
+    retired_t* retired;                 // buffers left behind, deleted once the GPU is done with them
     boolean   copyBound;                // the buffer is bound to GL_COPY_WRITE_BUFFER (the stream's own target)
 } g_stream;
 
@@ -1610,16 +1644,18 @@ static void I_GLES_StreamEnd(void);
 
 //
 // The frame read back (the save thumbnails' picture): at the end of the frame, after
-// its depth is invalidated, into a pixel pack buffer behind a fence. The frame's last
-// render pass ends there with nothing drawn after it: no pass is split, nothing is
-// loaded, and nothing waits for the GPU; the pixels are taken once its fence passed.
+// its depth is invalidated, into a pixel pack buffer. The frame's last render pass
+// ends there with nothing drawn after it: no pass is split, nothing is loaded, and
+// nothing waits for the GPU; the pixels are taken once the GPU is done with the frame
+// (the frame fences: the read has no fence of its own, which would sit in the frame's
+// pass and need a flush to be waited for).
 //
 
 static struct {
     GLuint  buffer;
     size_t  size;
     GLsizei width, height;
-    GLsync  fence;
+    unsigned long long frame;       // the frame read
     boolean requested;      // read at the end of this frame
     boolean pending;        // read, not taken yet
     boolean mapped;
@@ -1648,22 +1684,23 @@ static void I_GLES_FrameReadAtEnd(void) {
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
     glReadPixels(0, 0, g_frameread.width, g_frameread.height, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    if (g_frameread.fence)
-        glDeleteSync(g_frameread.fence);
-    g_frameread.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    g_frameread.frame = g_framefences.frame;
     g_frameread.pending = true;
+}
+
+boolean I_GLES_FrameReadPending(void) {
+    return g_frameread.requested || g_frameread.pending;
 }
 
 const GLubyte* I_GLES_TakeFrameRead(boolean wait, GLsizei* width, GLsizei* height) {
     if (!g_frameread.pending || g_frameread.mapped)
         return NULL;
-    // (not waiting: the fence's status only; waiting, for a save: flushed, up to five seconds)
-    const GLenum result = glClientWaitSync(g_frameread.fence, wait ? GL_SYNC_FLUSH_COMMANDS_BIT : 0,
-                                           wait ? 5000000000ull : 0);
-    if (result != GL_ALREADY_SIGNALED && result != GL_CONDITION_SATISFIED)
+    // Not before the GPU is done with the frame of the read (asked after the last swap, no
+    // call here). wait: now, whatever the GPU is at: the map waits for the read as a read
+    // into memory does (a save in the very frames after the capture; the quick save comes
+    // back for its picture instead, M_ThumbnailFrame).
+    if (!wait && !I_GLES_FrameDone(g_frameread.frame))
         return NULL;
-    glDeleteSync(g_frameread.fence);
-    g_frameread.fence = NULL;
     g_frameread.pending = false;
     glBindBuffer(GL_PIXEL_PACK_BUFFER, g_frameread.buffer);
     const GLubyte* pixels = (const GLubyte*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0,
@@ -1746,6 +1783,7 @@ void I_GLES_EndFrame(void) {
     I_GLES_FrameReadAtEnd();
     g_frame_open = false;
     I_GLES_StreamEnd();
+    g_framefences.frame++;  // (its fence comes after the swap: I_GLES_FramePresented)
     const int reportFrames = GL_PassTraceFrames();
     if (reportFrames > 0 && ++g_drawstats.frames >= (unsigned)reportFrames) {
         SDL_Log("DGL GLES draws (passtrace, %u frames): %.1f a frame, %.1f with an alpha test (discard), %.1f whose test "
@@ -1763,9 +1801,10 @@ void I_GLES_EndFrame(void) {
 // Geometry streaming
 //
 // One buffer of GLES_STREAM_SLOTS slots: a frame writes the vertices and indices of
-// its draws into its slot only, the end of the frame puts a fence behind the slot,
-// and the slot is written again GLES_STREAM_SLOTS frames later once that fence
-// passed (a wait without the flush bit: the swaps since then submitted it). With
+// its draws into its slot only, and the slot is written again GLES_STREAM_SLOTS
+// frames later if the GPU is done with the frame that wrote it (the frame fences:
+// the swaps since then submitted it). If it is not, the stream moves to a new buffer
+// and the old one lives until the GPU is done with it: no wait, no flush. With
 // GL_EXT_buffer_storage the buffer is mapped once, persistently, for explicit
 // flushes (never coherent): a draw's bytes are written straight into the mapping
 // and one glFlushMappedBufferRange makes them visible before the draw. Without it
@@ -1790,13 +1829,6 @@ static void I_GLES_BindStreamCopy(void) {
 static void I_GLES_BindStreamToVertexArray(void) {
     glBindVertexBuffer(0, g_stream.buffer, 0, sizeof(vtx_t));
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, g_stream.buffer);
-}
-
-static void I_GLES_DeleteFence(GLsync* fence) {
-    if (*fence) {
-        glDeleteSync(*fence);
-        *fence = NULL;
-    }
 }
 
 static boolean I_GLES_StreamCreate(size_t slotSize) {
@@ -1838,7 +1870,7 @@ static boolean I_GLES_StreamCreate(size_t slotSize) {
             return false;
     }
 
-    memset(g_stream.fences, 0, sizeof(g_stream.fences));
+    memset(g_stream.slotWritten, 0, sizeof(g_stream.slotWritten));
     g_stream.head = (size_t)g_stream.slot * g_stream.slotSize;
     g_stream.dirtyBegin = g_stream.dirtyEnd = 0;
     I_GLES_BindStreamToVertexArray();
@@ -1858,8 +1890,9 @@ static void I_GLES_StreamFlush(void) {
         glFlushMappedBufferRange(GL_COPY_WRITE_BUFFER, (GLintptr)offset, (GLsizeiptr)length);
         return;
     }
-    // No GL_MAP_INVALIDATE_*: some Mali drivers ghost the buffer for them. The slot's
-    // fence already guarantees that no queued draw reads these bytes.
+    // No GL_MAP_INVALIDATE_*: some Mali drivers ghost the buffer for them. The slot is
+    // only written once the GPU is done with the frame that wrote it: no queued draw
+    // reads these bytes.
     const char* source = g_stream.staging + (offset - (size_t)g_stream.slot * g_stream.slotSize);
     void* destination = glMapBufferRange(GL_COPY_WRITE_BUFFER, (GLintptr)offset, (GLsizeiptr)length,
                                          GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
@@ -1871,40 +1904,84 @@ static void I_GLES_StreamFlush(void) {
     }
 }
 
-// The frame's slot, at its first write: free once its fence from GLES_STREAM_SLOTS frames ago passed
+// The stream's buffer is left behind: it stays alive for the draws queued from it, of
+// the frames up to lastFrame
+static boolean I_GLES_StreamRetire(unsigned long long lastFrame) {
+    retired_t* retired = (retired_t*)SDL_malloc(sizeof(retired_t));
+    if (!retired)
+        return false;
+    retired->buffer = g_stream.buffer;
+    retired->lastFrame = lastFrame;
+    retired->next = g_stream.retired;
+    g_stream.retired = retired;
+    return true;
+}
+
+// The buffers left behind go once the GPU is done with the last frame that read them
+static void I_GLES_StreamReleaseRetired(void) {
+    for (retired_t** link = &g_stream.retired; *link;) {
+        retired_t* retired = *link;
+        if (!I_GLES_FrameDone(retired->lastFrame)) {
+            link = &retired->next;
+            continue;
+        }
+        glDeleteBuffers(1, &retired->buffer);   // (deleting a mapped buffer unmaps it)
+        *link = retired->next;
+        SDL_free(retired);
+    }
+}
+
+// The GPU is not done with the frame that wrote the slot (it is GLES_STREAM_SLOTS frames
+// behind): the stream moves to a new buffer of the same size
+static void I_GLES_StreamRenew(void) {
+    const unsigned long long busyFrame = g_stream.slotFrame[g_stream.slot];
+    unsigned long long lastFrame = 0;
+    for (int i = 0; i < GLES_STREAM_SLOTS; ++i) {
+        if (g_stream.slotWritten[i] && g_stream.slotFrame[i] > lastFrame)
+            lastFrame = g_stream.slotFrame[i];
+    }
+    if (!I_GLES_StreamRetire(lastFrame))
+        return;     // (no memory for 24 bytes: the slot as it is)
+    if (!I_GLES_StreamCreate(g_stream.slotSize)) {
+        SDL_Log("DGL GLES: no stream buffer of %u KiB", (unsigned)(g_stream.slotSize * GLES_STREAM_SLOTS / 1024));
+        return;
+    }
+    // (the first times and then now and again: a GPU that stays behind would fill the log)
+    g_stream.renewed++;
+    if (g_stream.renewed <= 4 || (g_stream.renewed & (g_stream.renewed - 1)) == 0) {
+        SDL_Log("DGL GLES: the GPU is not done with frame %llu at frame %llu, a new stream buffer instead of a wait "
+                "(%u so far)", busyFrame, g_framefences.frame, g_stream.renewed);
+    }
+}
+
+// The frame's slot, at its first write, written GLES_STREAM_SLOTS stream frames ago. A GPU
+// that far behind may still read it for the draws of that frame: the slot is not written
+// then and nothing waits for the GPU, the stream moves to a new buffer. (Nothing is asked
+// here, in the frame's pass: the frame fences were asked after the last swap.)
 static void I_GLES_StreamBegin(void) {
     if (g_stream.begun || !g_stream.buffer)
         return;
     g_stream.begun = true;
     g_stream.used = false;
     g_stream.slot = (int)(g_stream.frame % GLES_STREAM_SLOTS);
-    if (g_stream.fences[g_stream.slot]) {
-        // Submitted by the swaps since: no flush bit. A frame that was never swapped (a
-        // second of waiting) gets the flush bit.
-        GLenum result = glClientWaitSync(g_stream.fences[g_stream.slot], 0, 1000000000ull);
-        while (result == GL_TIMEOUT_EXPIRED)
-            result = glClientWaitSync(g_stream.fences[g_stream.slot], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
-        I_GLES_DeleteFence(&g_stream.fences[g_stream.slot]);
+    if (g_stream.slotWritten[g_stream.slot] && !I_GLES_FrameDone(g_stream.slotFrame[g_stream.slot])) {
+        I_GLES_StreamRenew();
+        if (!g_stream.buffer)
+            return;
     }
+    g_stream.slotWritten[g_stream.slot] = false;
     g_stream.head = (size_t)g_stream.slot * g_stream.slotSize;
     g_stream.dirtyBegin = g_stream.dirtyEnd = 0;
 }
 
 // A frame needed more than its slot: the stream moves to a buffer with slots twice as
-// large; the old one stays alive for the draws already queued from it until a fence
-// after them passed
+// large; the old one stays alive for the draws already queued from it until the GPU is
+// done with this frame
 static boolean I_GLES_StreamGrow(size_t bytes) {
     I_GLES_StreamFlush();
 
-    retired_t* retired = (retired_t*)SDL_malloc(sizeof(retired_t));
-    if (!retired)
+    if (!I_GLES_StreamRetire(g_framefences.frame))
         return false;
-    retired->buffer = g_stream.buffer;
-    retired->fence = NULL;
-    retired->next = g_stream.retired;
-    g_stream.retired = retired;
-    for (int i = 0; i < GLES_STREAM_SLOTS; ++i)
-        I_GLES_DeleteFence(&g_stream.fences[i]);   // (the retired buffer's own fence comes after all its uses)
 
     size_t slotSize = g_stream.slotSize * 2;
     if (slotSize < I_GLES_AlignUp(bytes, 256) * 2)
@@ -1947,54 +2024,74 @@ static char* I_GLES_StreamAllocate(size_t bytes, size_t granularity, size_t* off
                                : g_stream.staging + (position - (size_t)g_stream.slot * g_stream.slotSize);
 }
 
-// The end of a frame: a fence behind its slot; the buffers left behind get theirs, and go
-// once it passed
+// The end of a frame: its last writes, and the note that its slot was written (the frame's
+// fence comes after the swap)
 static void I_GLES_StreamEnd(void) {
     if (!g_stream.buffer)
         return;
     I_GLES_StreamFlush();
     if (g_stream.begun) {
-        if (g_stream.used)
-            g_stream.fences[g_stream.slot] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (g_stream.used) {
+            g_stream.slotFrame[g_stream.slot] = g_framefences.frame;
+            g_stream.slotWritten[g_stream.slot] = true;
+        }
         g_stream.frame++;
     }
     g_stream.begun = false;
     g_stream.used = false;
-
-    for (retired_t** link = &g_stream.retired; *link;) {
-        retired_t* retired = *link;
-        if (!retired->fence) {
-            retired->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-            link = &retired->next;
-            continue;
-        }
-        GLint status = GL_UNSIGNALED;
-        glGetSynciv(retired->fence, GL_SYNC_STATUS, 1, NULL, &status);
-        if (status != GL_SIGNALED) {
-            link = &retired->next;
-            continue;
-        }
-        glDeleteSync(retired->fence);
-        glDeleteBuffers(1, &retired->buffer);   // (deleting a mapped buffer unmaps it)
-        *link = retired->next;
-        SDL_free(retired);
-    }
 }
 
 static void I_GLES_StreamDestroy(void) {
-    for (int i = 0; i < GLES_STREAM_SLOTS; ++i)
-        I_GLES_DeleteFence(&g_stream.fences[i]);
     if (g_stream.buffer)
         glDeleteBuffers(1, &g_stream.buffer);
     while (g_stream.retired) {
         retired_t* retired = g_stream.retired;
         g_stream.retired = retired->next;
-        I_GLES_DeleteFence(&retired->fence);
         glDeleteBuffers(1, &retired->buffer);
         SDL_free(retired);
     }
     SDL_free(g_stream.staging);
     memset(&g_stream, 0, sizeof(g_stream));
+}
+
+// Right after a swap, where no render pass is open: the one question of a frame about the
+// frames before it, then the fence of the frame presented (see the frame fences above)
+void I_GLES_FramePresented(void) {
+    if (!g_active)
+        return;
+
+    // Oldest first (a fence passes after the ones before it): no timeout, no flush bit.
+    // Anything but "not yet" ends the fence: an error must not leave the stream without
+    // slots forever.
+    int done = 0;
+    while (done < g_framefences.count && glClientWaitSync(g_framefences.fence[done], 0, 0) != GL_TIMEOUT_EXPIRED) {
+        g_framefences.doneBefore = g_framefences.frames[done];
+        glDeleteSync(g_framefences.fence[done]);
+        ++done;
+    }
+    if (done) {
+        for (int i = done; i < g_framefences.count; ++i) {
+            g_framefences.fence[i - done] = g_framefences.fence[i];
+            g_framefences.frames[i - done] = g_framefences.frames[i];
+        }
+        g_framefences.count -= done;
+    }
+
+    if (g_framefences.frame != g_framefences.fenced) {
+        if (g_framefences.count == GLES_FRAME_FENCES) {
+            // More frames behind than the swaps let through: the newest fence stands for the frames since it, too
+            glDeleteSync(g_framefences.fence[--g_framefences.count]);
+        }
+        const GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (fence) {
+            g_framefences.fence[g_framefences.count] = fence;
+            g_framefences.frames[g_framefences.count] = g_framefences.frame;
+            g_framefences.count++;
+            g_framefences.fenced = g_framefences.frame;
+        }
+    }
+
+    I_GLES_StreamReleaseRetired();
 }
 
 // One draw: its vertices and then its indices in one allocation, one flush, the draw from
@@ -2203,8 +2300,9 @@ void I_GLES_Shutdown(void) {
         }
         I_GLES_StreamDestroy();
         I_GLES_ReleaseFrameRead();
-        if (g_frameread.fence)
-            glDeleteSync(g_frameread.fence);
+        for (int i = 0; i < g_framefences.count; ++i)
+            glDeleteSync(g_framefences.fence[i]);
+        memset(&g_framefences, 0, sizeof(g_framefences));
         if (g_frameread.buffer)
             glDeleteBuffers(1, &g_frameread.buffer);
         memset(&g_frameread, 0, sizeof(g_frameread));

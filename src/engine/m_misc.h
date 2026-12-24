@@ -63,6 +63,7 @@ void M_CaptureThumbnail(void);
 boolean M_ThumbnailCapturing(void);	// this frame is the next save's thumbnail: no menus over it
 void M_ThumbnailFrameEnd(void);		// its end, right after its swap
 void M_PollThumbnail(void);			// takes the picture once the GPU is done with it
+boolean M_ThumbnailReading(void);	// a captured view is not taken yet
 #else
 #define M_ThumbnailCapturing() false
 #endif

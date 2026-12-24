@@ -90,6 +90,7 @@ byte* GL_GetScreenBuffer(int x, int y, int width, int height);
 boolean GL_GetThumbnail(byte* out, int size);
 #ifdef ANDROID
 void GL_RequestThumbnail(void);
+boolean GL_ThumbnailPending(void);
 boolean GL_TakeThumbnail(byte* out, int size, boolean wait);
 byte* GL_TakeScreenRead(boolean wait, int* width, int* height);
 #endif
