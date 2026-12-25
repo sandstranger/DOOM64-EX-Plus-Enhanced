@@ -20,6 +20,8 @@
 //
 //-----------------------------------------------------------------------------
 
+#include <math.h>
+
 #include "g_game.h"
 #include "doomdef.h"
 #include "doomstat.h"
@@ -152,6 +154,9 @@ NETCVAR_PARAM(sv_keepitems, 0, gameflags, GF_KEEPITEMS)
 NETCVAR_PARAM(p_autoaim, 1, gameflags, GF_ALLOWAUTOAIM)
 NETCVAR_PARAM(compat_mobjpass, 0, compatflags, COMPATF_MOBJPASS)
 
+// auto aim: 0 off, 1 low, 2 standard, 3 high (p_autoaim is the original's, it bends the shots up and down)
+CVAR(v_autoaim, 0);
+
 CVAR_EXTERNAL(v_mlook);
 CVAR_EXTERNAL(v_mlookinvert);
 CVAR_EXTERNAL(v_yaxismove);
@@ -193,6 +198,7 @@ CVAR_EXTERNAL(m_blockmapfix);
 
 void G_RegisterCvars(void) {
 	CON_CvarRegister(&p_autoaim);
+	CON_CvarRegister(&v_autoaim);
 	CON_CvarRegister(&sv_nomonsters);
 	CON_CvarRegister(&sv_fastmonsters);
 	CON_CvarRegister(&sv_respawnitems);
@@ -700,6 +706,107 @@ void G_ReloadDefaults(void) {
 CVAR_EXTERNAL(p_autorun);
 
 //
+// G_AutoAim
+//
+// Turns the view gently towards the enemy near the crosshair, whatever the
+// player aims with. This is the target adhesion of DOOM 3 BFG Edition's
+// idAimAssist with its numbers: one step 60 times a second, at most so many
+// degrees, and at most a quarter of that. The reach is BFG's by the height of
+// the eyes (56 here, 68 there). Low is BFG's own strength, the others turn
+// faster and reach wider. It goes into the tic command, so demos and net games
+// stay in step.
+//
+// Every monster is an enemy, asleep or not. Player bots are none.
+//
+
+static void G_AutoAim(ticcmd_t* cmd) {
+	static const struct {
+		double step;    // degrees
+		double radius;  // how far from the line of sight a target may be
+	} levels[] = { { 0, 0 }, { 0.6, 79 }, { 1.5, 105 }, { 3.0, 132 } };
+	const double todeg = 360.0 / 4294967296.0;
+	const double torad = 3.14159265358979323846 / 180.0;
+	const double maxshare = 0.25;
+	const double maxdist = 2048;
+	const double steps = 60.0 / TICRATE;
+
+	const int level = SDL_clamp((int)v_autoaim.value, 0, 3);
+	player_t* player = &players[consoleplayer];
+	mobj_t* mo = player->mo;
+	mobj_t* mobj;
+	double eye[3], forward[3];
+	double yaw, pitch, bestscore = -1, bestshare = 0, bestyaw = 0, bestpitch = 0;
+
+	if (!level || gamestate != GS_LEVEL || gameaction != ga_nothing || !usergame || demoplayback || paused || menuactive
+		|| automapactive || !mo || player->playerstate != PST_LIVE || (player->cheats & CF_SPECTATOR)
+		|| (player->cameratarget && player->cameratarget != mo)) {
+		return;
+	}
+
+	yaw = mo->angle * todeg;
+	pitch = (int)mo->pitch * todeg;
+	eye[0] = F2D3D(mo->x);
+	eye[1] = F2D3D(mo->y);
+	eye[2] = F2D3D(mo->z + player->viewheight);
+	forward[0] = cos(yaw * torad) * cos(pitch * torad);
+	forward[1] = sin(yaw * torad) * cos(pitch * torad);
+	forward[2] = sin(pitch * torad);
+
+	for (mobj = mobjhead.next; mobj != &mobjhead; mobj = mobj->next) {
+		double d[3], flat, distance, along, share, score;
+
+		if (!(mobj->flags & MF_COUNTKILL) || !(mobj->flags & MF_SHOOTABLE) || (mobj->flags & (MF_CORPSE | MF_NOSECTOR))
+			|| mobj->health <= 0 || (mobj->type >= MT_PLAYERBOT1 && mobj->type <= MT_PLAYERBOT3)) {
+			continue;
+		}
+
+		d[0] = F2D3D(mobj->x) - eye[0];
+		d[1] = F2D3D(mobj->y) - eye[1];
+		d[2] = F2D3D(mobj->z) + F2D3D(mobj->height) * 0.6 - eye[2];
+		flat = sqrt(d[0] * d[0] + d[1] * d[1]);
+		distance = sqrt(flat * flat + d[2] * d[2]);
+		if (flat < 1 || distance > maxdist) {
+			continue;
+		}
+
+		along = (d[0] * forward[0] + d[1] * forward[1] + d[2] * forward[2]) / distance;
+		if (along <= 0) {
+			continue;
+		}
+
+		share = 1 - distance * sqrt(SDL_max(0, 1 - along * along)) / levels[level].radius;
+		if (share <= 0) {
+			continue;
+		}
+
+		// mostly how directly the player looks at it, and a bit how near it is
+		score = along * 0.8 + (1 - distance / maxdist) * 0.2;
+		if (score <= bestscore || !P_CheckSight(mo, mobj)) {
+			continue;
+		}
+
+		bestscore = score;
+		bestshare = SDL_min(share, maxshare);
+		bestyaw = atan2(d[1], d[0]) / torad - yaw;
+		bestpitch = atan2(d[2], flat) / torad - pitch;
+	}
+
+	if (bestshare <= 0) {
+		return;
+	}
+
+	bestyaw -= 360 * floor((bestyaw + 180) / 360);
+	bestyaw = SDL_clamp(bestyaw, -levels[level].step, levels[level].step) * bestshare * steps;
+	bestpitch = SDL_clamp(bestpitch, -levels[level].step, levels[level].step) * bestshare * steps;
+
+	// a turn is 65536 in the command
+	cmd->angleturn = (short)SDL_clamp(cmd->angleturn + (int)(bestyaw * 65536 / 360), INT16_MIN, INT16_MAX);
+	if (forcefreelook != 2 && ((int)v_mlook.value || forcefreelook)) {
+		cmd->pitch = (short)SDL_clamp(cmd->pitch + (int)(bestpitch * 65536 / 360), INT16_MIN, INT16_MAX);
+	}
+}
+
+//
 // G_BuildTiccmd
 // Builds a ticcmd from all of the available inputs
 // or reads it from the demo buffer.
@@ -907,6 +1014,8 @@ void G_BuildTiccmd(ticcmd_t* cmd) {
 	}
 
 	pc->mousex = pc->mousey = 0;
+
+	G_AutoAim(cmd);
 
 	cmd->chatchar = ST_DequeueChatChar();
 
