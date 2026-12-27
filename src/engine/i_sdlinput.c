@@ -114,8 +114,11 @@ CVAR(v_gamepadrumble, 5);
 #define GAMEPAD_MENU_INITIAL_DELAY_TICS  12
 #define GAMEPAD_MENU_REPEAT_TICS         4
 
-// how far the left stick must lean before it counts as a menu direction
-#define GAMEPAD_MENU_STICK_THRESH        0.50f
+// how far the left stick must lean before it counts as a menu direction, and
+// how far it must come back before it no longer does: resting on the border it
+// ran through the menu by itself
+#define GAMEPAD_MENU_STICK_PRESS         0.50f
+#define GAMEPAD_MENU_STICK_RELEASE       0.35f
 //
 // Stick response.
 //
@@ -366,8 +369,10 @@ static void I_GamepadReleaseAll(void) {
 	gamepad64.look_fx = gamepad64.look_fy = 0.f;
 
 	// a pad that stops being watched must not keep buzzing
-	if (gamepad64.gamepad) {
-		SDL_RumbleGamepad(gamepad64.gamepad, 0, 0, 0);
+	for (i = 0; i < gamepad64.device_count; i++) {
+		if (gamepad64.devices[i].gamepad) {
+			SDL_RumbleGamepad(gamepad64.devices[i].gamepad, 0, 0, 0);
+		}
 	}
 
 	G_SetGamepadAxes(0.f, 0.f, 0.f, 0.f);
@@ -397,21 +402,32 @@ static void I_GamepadLoadMappings(void) {
 }
 
 //
+// I_GamepadDeviceName
+//
+static const char* I_GamepadDeviceName(const gamepad64_device_t* device) {
+	return device->gamepad ? SDL_GetGamepadName(device->gamepad)
+		: SDL_GetJoystickName(device->joy);
+}
+
+//
 // I_GamepadOpen
 //
 static void I_GamepadOpen(SDL_JoystickID id) {
-	if (gamepad64.gamepad || gamepad64.joy) {
+	gamepad64_device_t device = { id, NULL, NULL };
+	int i;
+
+	for (i = 0; i < gamepad64.device_count; i++) {
+		if (gamepad64.devices[i].id == id) {
+			return;
+		}
+	}
+
+	if (gamepad64.device_count >= GAMEPAD_MAX_DEVICES) {
 		return;
 	}
 
 	if (SDL_IsGamepad(id)) {
-		gamepad64.gamepad = SDL_OpenGamepad(id);
-
-		if (gamepad64.gamepad) {
-			gamepad64.active_id = id;
-			I_Printf("I_GamepadOpen: %s\n", I_GamepadName());
-			return;
-		}
+		device.gamepad = SDL_OpenGamepad(id);
 	}
 
 	//
@@ -425,53 +441,56 @@ static void I_GamepadOpen(SDL_JoystickID id) {
 	// on the device, which is honest: without a mapping, nothing here knows
 	// what the labels are.
 	//
-	gamepad64.joy = SDL_OpenJoystick(id);
-
-	if (gamepad64.joy) {
-		gamepad64.active_id = id;
-		I_Printf("I_GamepadOpen: %s (no mapping, raw joystick)\n",
-			I_GamepadName());
+	if (!device.gamepad) {
+		device.joy = SDL_OpenJoystick(id);
 	}
+
+	if (!device.gamepad && !device.joy) {
+		return;
+	}
+
+	gamepad64.devices[gamepad64.device_count++] = device;
+
+	I_Printf("I_GamepadOpen: %s%s\n", I_GamepadDeviceName(&device),
+		device.gamepad ? "" : " (no mapping, raw joystick)");
 }
 
 //
 // I_GamepadClose
 //
-static void I_GamepadClose(void) {
-	I_GamepadReleaseAll();
+// What was held on the device comes up with the next poll, which no longer
+// sees it; what is held on the others stays held.
+//
+static void I_GamepadClose(SDL_JoystickID id) {
+	int i;
 
-	if (gamepad64.gamepad) {
-		SDL_CloseGamepad(gamepad64.gamepad);
-		gamepad64.gamepad = NULL;
+	for (i = 0; i < gamepad64.device_count; i++) {
+		if (gamepad64.devices[i].id == id) {
+			break;
+		}
 	}
 
-	if (gamepad64.joy) {
-		SDL_CloseJoystick(gamepad64.joy);
-		gamepad64.joy = NULL;
+	if (i == gamepad64.device_count) {
+		return;
 	}
 
-	gamepad64.active_id = 0;
+	if (gamepad64.devices[i].gamepad) {
+		SDL_CloseGamepad(gamepad64.devices[i].gamepad);
+	}
+	else {
+		SDL_CloseJoystick(gamepad64.devices[i].joy);
+	}
+
+	gamepad64.devices[i] = gamepad64.devices[--gamepad64.device_count];
 }
 
 //
-// I_GamepadPickAny
+// I_GamepadOpenAll
 //
-// Opens the first suitable device that is currently attached, preferring one
-// SDL has a mapping for.
-//
-// Called at startup and again after the active pad is unplugged: without the
-// second call, pulling one pad out of a machine with two attached left the
-// player with none, because nothing raises an ADDED event for a device that
-// was already there.
-//
-static void I_GamepadPickAny(void) {
+static void I_GamepadOpenAll(void) {
 	int n = 0;
 	SDL_JoystickID* ids;
 	int i;
-
-	if (gamepad64.gamepad || gamepad64.joy) {
-		return;
-	}
 
 	// SDL_GetJoysticks covers both, since every gamepad is also a joystick
 	ids = SDL_GetJoysticks(&n);
@@ -480,17 +499,34 @@ static void I_GamepadPickAny(void) {
 		return;
 	}
 
-	for (i = 0; i < n && !gamepad64.gamepad; i++) {
-		if (SDL_IsGamepad(ids[i])) {
-			I_GamepadOpen(ids[i]);
-		}
-	}
-
-	if (!gamepad64.gamepad && !gamepad64.joy && n > 0) {
-		I_GamepadOpen(ids[0]);
+	for (i = 0; i < n; i++) {
+		I_GamepadOpen(ids[i]);
 	}
 
 	SDL_free(ids);
+}
+
+//
+// I_GamepadIsRead
+//
+// A raw joystick counts only while there is no real gamepad. Nothing knows
+// what its axes are: one that rests at an end would push the stick all the
+// time, whatever the pad next to it does.
+//
+static bool I_GamepadIsRead(const gamepad64_device_t* device) {
+	int i;
+
+	if (device->gamepad) {
+		return true;
+	}
+
+	for (i = 0; i < gamepad64.device_count; i++) {
+		if (gamepad64.devices[i].gamepad) {
+			return false;
+		}
+	}
+
+	return true;
 }
 
 //
@@ -548,17 +584,16 @@ static void I_GamepadInitOnce(void) {
 	I_GamepadLoadMappings();
 #endif    
 
-	I_GamepadPickAny();
+	I_GamepadOpenAll();
 
 	gamepad64.init = true;
 }
 
 #ifdef ANDROID
-static bool g_onScreenControlsEnabled = false;    // set on the java side's thread, read on the game's: atomically
-
+// The launcher registers the same functions for Doom64EX-Plus, which chooses its gamepad by this. Here all of them play.
 __attribute__((used)) __attribute__((visibility("default")))
 void updateOnScreenControlsState(const int enabled) {  // (an int: JNA passes a java 'boolean' as a 32 bit int)
-    __atomic_store_n(&g_onScreenControlsEnabled, enabled != 0, __ATOMIC_RELAXED);
+	(void)enabled;
 }
 #endif
 
@@ -571,53 +606,24 @@ static void I_GamepadHandleSDLEvent(const SDL_Event* e) {
 	}
 
 	switch (e->type) {
-		case SDL_EVENT_GAMEPAD_ADDED:
-		{
-#ifdef ANDROID
-			SDL_JoystickID id = e->gdevice.which;
-			bool isVirtual = SDL_IsJoystickVirtual(id);
-			const bool onScreenControlsEnabled = __atomic_load_n(&g_onScreenControlsEnabled, __ATOMIC_RELAXED);
-			if (!onScreenControlsEnabled || (onScreenControlsEnabled && isVirtual))
-			{
-				I_GamepadOpen(id);
-			}
-#else
-			I_GamepadOpen(e->gdevice.which);
-#endif
-			break;
-		}
+	case SDL_EVENT_GAMEPAD_ADDED:
+		I_GamepadOpen(e->gdevice.which);
+		break;
 
 	case SDL_EVENT_JOYSTICK_ADDED:
-#ifdef ANDROID
-			SDL_JoystickID id = e->jdevice.which;
-			bool isVirtual = SDL_IsJoystickVirtual(id);
-			const bool onScreenControlsEnabled = __atomic_load_n(&g_onScreenControlsEnabled, __ATOMIC_RELAXED);
-			if (!SDL_IsGamepad(e->jdevice.which) && (!onScreenControlsEnabled ||
-			(onScreenControlsEnabled && isVirtual)))
-			{
-				I_GamepadOpen(id);
-			}
-#else
-    	// a device with a mapping also raises SDL_EVENT_GAMEPAD_ADDED, so
+		// a device with a mapping also raises SDL_EVENT_GAMEPAD_ADDED, so
 		// only take it here if it has none
 		if (!SDL_IsGamepad(e->jdevice.which)) {
 			I_GamepadOpen(e->jdevice.which);
 		}
-#endif
 		break;
 
 	case SDL_EVENT_GAMEPAD_REMOVED:
-		if (gamepad64.active_id == e->gdevice.which) {
-			I_GamepadClose();
-			I_GamepadPickAny();
-		}
+		I_GamepadClose(e->gdevice.which);
 		break;
 
 	case SDL_EVENT_JOYSTICK_REMOVED:
-		if (gamepad64.active_id == e->jdevice.which) {
-			I_GamepadClose();
-			I_GamepadPickAny();
-		}
+		I_GamepadClose(e->jdevice.which);
 		break;
 
 	default:
@@ -633,23 +639,22 @@ boolean I_GamepadPresent(void) {
 		return false;
 	}
 
-	return (gamepad64.gamepad || gamepad64.joy) ? true : false;
+	return gamepad64.device_count > 0;
 }
 
 //
 // I_GamepadName
 //
 const char* I_GamepadName(void) {
-	const char* name = NULL;
+	int i;
 
-	if (gamepad64.gamepad) {
-		name = SDL_GetGamepadName(gamepad64.gamepad);
-	}
-	else if (gamepad64.joy) {
-		name = SDL_GetJoystickName(gamepad64.joy);
+	for (i = 0; i < gamepad64.device_count; i++) {
+		if (I_GamepadIsRead(&gamepad64.devices[i])) {
+			return I_GamepadDeviceName(&gamepad64.devices[i]);
+		}
 	}
 
-	return name;
+	return NULL;
 }
 
 //
@@ -670,8 +675,9 @@ const char* I_GamepadName(void) {
 void I_GamepadRumble(float strength, int duration_ms) {
 	float scale;
 	Uint16 low, high;
+	int i;
 
-	if (!I_GamepadPresent() || !gamepad64.gamepad) {
+	if (!I_GamepadPresent()) {
 		return;
 	}
 
@@ -686,24 +692,28 @@ void I_GamepadRumble(float strength, int duration_ms) {
 	low = (Uint16)(strength * 65535.0f);
 	high = (Uint16)(strength * 0.45f * 65535.0f);
 
-	SDL_RumbleGamepad(gamepad64.gamepad, low, high, (Uint32)duration_ms);
+	for (i = 0; i < gamepad64.device_count; i++) {
+		if (gamepad64.devices[i].gamepad) {
+			SDL_RumbleGamepad(gamepad64.devices[i].gamepad, low, high, (Uint32)duration_ms);
+		}
+	}
 }
 
 //
 // I_GamepadReadAxes
 //
-// Raw, before dead zone. Returns false if there is nothing to read.
+// Raw, before dead zone.
 //
-static bool I_GamepadReadAxes(float* lx, float* ly, float* rx, float* ry,
-	float* lt, float* rt)
+static void I_GamepadReadAxes(const gamepad64_device_t* device,
+	float* lx, float* ly, float* rx, float* ry, float* lt, float* rt)
 {
 	*lx = *ly = *rx = *ry = *lt = *rt = 0.f;
 
-	if (gamepad64.gamepad) {
-		*lx = I_GamepadAxisNorm(SDL_GetGamepadAxis(gamepad64.gamepad, SDL_GAMEPAD_AXIS_LEFTX));
-		*ly = I_GamepadAxisNorm(SDL_GetGamepadAxis(gamepad64.gamepad, SDL_GAMEPAD_AXIS_LEFTY));
-		*rx = I_GamepadAxisNorm(SDL_GetGamepadAxis(gamepad64.gamepad, SDL_GAMEPAD_AXIS_RIGHTX));
-		*ry = I_GamepadAxisNorm(SDL_GetGamepadAxis(gamepad64.gamepad, SDL_GAMEPAD_AXIS_RIGHTY));
+	if (device->gamepad) {
+		*lx = I_GamepadAxisNorm(SDL_GetGamepadAxis(device->gamepad, SDL_GAMEPAD_AXIS_LEFTX));
+		*ly = I_GamepadAxisNorm(SDL_GetGamepadAxis(device->gamepad, SDL_GAMEPAD_AXIS_LEFTY));
+		*rx = I_GamepadAxisNorm(SDL_GetGamepadAxis(device->gamepad, SDL_GAMEPAD_AXIS_RIGHTX));
+		*ry = I_GamepadAxisNorm(SDL_GetGamepadAxis(device->gamepad, SDL_GAMEPAD_AXIS_RIGHTY));
 
 		//
 		// Triggers, unlike the sticks, are reported by SDL already
@@ -717,63 +727,54 @@ static bool I_GamepadReadAxes(float* lx, float* ly, float* rx, float* ry,
 		// triggers latched as held at startup and never produced another
 		// edge - the pad could not fire at all.
 		//
-		*lt = SDL_clamp((float)SDL_GetGamepadAxis(gamepad64.gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER)
+		*lt = SDL_clamp((float)SDL_GetGamepadAxis(device->gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER)
 			/ (float)SDL_JOYSTICK_AXIS_MAX, 0.f, 1.f);
-		*rt = SDL_clamp((float)SDL_GetGamepadAxis(gamepad64.gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
+		*rt = SDL_clamp((float)SDL_GetGamepadAxis(device->gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
 			/ (float)SDL_JOYSTICK_AXIS_MAX, 0.f, 1.f);
-
-		return true;
 	}
+	else {
+		int n = SDL_GetNumJoystickAxes(device->joy);
 
-	if (gamepad64.joy) {
-		int n = SDL_GetNumJoystickAxes(gamepad64.joy);
-
-		if (n > 0) { *lx = I_GamepadAxisNorm(SDL_GetJoystickAxis(gamepad64.joy, 0)); }
-		if (n > 1) { *ly = I_GamepadAxisNorm(SDL_GetJoystickAxis(gamepad64.joy, 1)); }
-		if (n > 2) { *rx = I_GamepadAxisNorm(SDL_GetJoystickAxis(gamepad64.joy, 2)); }
-		if (n > 3) { *ry = I_GamepadAxisNorm(SDL_GetJoystickAxis(gamepad64.joy, 3)); }
+		if (n > 0) { *lx = I_GamepadAxisNorm(SDL_GetJoystickAxis(device->joy, 0)); }
+		if (n > 1) { *ly = I_GamepadAxisNorm(SDL_GetJoystickAxis(device->joy, 1)); }
+		if (n > 2) { *rx = I_GamepadAxisNorm(SDL_GetJoystickAxis(device->joy, 2)); }
+		if (n > 3) { *ry = I_GamepadAxisNorm(SDL_GetJoystickAxis(device->joy, 3)); }
 
 		// an unmapped device has no agreed trigger axes, so leave them idle
-		return true;
 	}
-
-	return false;
 }
 
 //
 // I_GamepadPollButtons
 //
-// Builds the bitmask of what is held right now.
+// Adds the buttons held on the device right now to the bitmask.
 //
-static void I_GamepadPollButtons(unsigned int* now, float lt, float rt) {
+static void I_GamepadPollButtons(const gamepad64_device_t* device, unsigned int* now) {
 	int i;
-	float thresh;
 
-	SDL_memset(now, 0, sizeof(unsigned int) * GAMEPAD_MASK_WORDS);
-
-	if (gamepad64.gamepad) {
+	if (device->gamepad) {
 		for (i = 0; i < GAMEPADBTN_SDL_COUNT; i++) {
-			if (SDL_GetGamepadButton(gamepad64.gamepad, (SDL_GamepadButton)i)) {
+			if (SDL_GetGamepadButton(device->gamepad, (SDL_GamepadButton)i)) {
 				I_GamepadSetBit(now, i);
 			}
 		}
 	}
-	else if (gamepad64.joy) {
-		int n = SDL_GetNumJoystickButtons(gamepad64.joy);
+	else if (device->joy) {
+		int n = SDL_GetNumJoystickButtons(device->joy);
 
 		if (n > GAMEPADBTN_SDL_COUNT) {
 			n = GAMEPADBTN_SDL_COUNT;
 		}
 
 		for (i = 0; i < n; i++) {
-			if (SDL_GetJoystickButton(gamepad64.joy, i)) {
+			if (SDL_GetJoystickButton(device->joy, i)) {
 				I_GamepadSetBit(now, i);
 			}
 		}
 
 		// a hat is the d-pad on most unmapped devices, so fold it in
-		if (SDL_GetNumJoystickHats(gamepad64.joy) > 0) {
-			Uint8 hat = SDL_GetJoystickHat(gamepad64.joy, 0);
+		if (SDL_GetNumJoystickHats(device->joy) > 0) {
+			Uint8 hat = SDL_GetJoystickHat(device->joy, 0);
 
 			if (hat & SDL_HAT_UP) { I_GamepadSetBit(now, SDL_GAMEPAD_BUTTON_DPAD_UP); }
 			if (hat & SDL_HAT_DOWN) { I_GamepadSetBit(now, SDL_GAMEPAD_BUTTON_DPAD_DOWN); }
@@ -781,6 +782,13 @@ static void I_GamepadPollButtons(unsigned int* now, float lt, float rt) {
 			if (hat & SDL_HAT_RIGHT) { I_GamepadSetBit(now, SDL_GAMEPAD_BUTTON_DPAD_RIGHT); }
 		}
 	}
+}
+
+//
+// I_GamepadPollTriggers
+//
+static void I_GamepadPollTriggers(unsigned int* now, float lt, float rt) {
+	float thresh;
 
 	// triggers as virtual buttons, with hysteresis against the previous state
 	thresh = I_GamepadTestBit(gamepad64.held, GAMEPADBTN_LTRIGGER)
@@ -796,6 +804,41 @@ static void I_GamepadPollButtons(unsigned int* now, float lt, float rt) {
 	if (rt >= thresh) {
 		I_GamepadSetBit(now, GAMEPADBTN_RTRIGGER);
 	}
+}
+
+//
+// I_GamepadPoll
+//
+// All devices as one: a button is held if it is on any of them, and of the
+// sticks the one pushed the furthest counts, whole - an axis from each would
+// make up a direction nobody pushed.
+//
+static void I_GamepadPoll(unsigned int* now, float* lx, float* ly, float* rx, float* ry) {
+	float lt = 0.f, rt = 0.f;
+	int i;
+
+	*lx = *ly = *rx = *ry = 0.f;
+	SDL_memset(now, 0, sizeof(unsigned int) * GAMEPAD_MASK_WORDS);
+
+	for (i = 0; i < gamepad64.device_count; i++) {
+		const gamepad64_device_t* device = &gamepad64.devices[i];
+		float x1, y1, x2, y2, t1, t2;
+
+		if (!I_GamepadIsRead(device)) {
+			continue;
+		}
+
+		I_GamepadReadAxes(device, &x1, &y1, &x2, &y2, &t1, &t2);
+
+		if (x1 * x1 + y1 * y1 > *lx * *lx + *ly * *ly) { *lx = x1; *ly = y1; }
+		if (x2 * x2 + y2 * y2 > *rx * *rx + *ry * *ry) { *rx = x2; *ry = y2; }
+		lt = SDL_max(lt, t1);
+		rt = SDL_max(rt, t2);
+
+		I_GamepadPollButtons(device, now);
+	}
+
+	I_GamepadPollTriggers(now, lt, rt);
 }
 
 //
@@ -858,7 +901,7 @@ static void I_GamepadMenuRepeat(const unsigned int* mask) {
 //
 static void I_GamepadUpdate(void) {
 	unsigned int now[GAMEPAD_MASK_WORDS];
-	float lx_raw, ly_raw, rx_raw, ry_raw, lt, rt;
+	float lx_raw, ly_raw, rx_raw, ry_raw;
 	float lx, ly, rx, ry;
 	float inner_dz;
 	bool in_menu;
@@ -887,18 +930,7 @@ static void I_GamepadUpdate(void) {
 		return;
 	}
 
-	if (!I_GamepadReadAxes(&lx_raw, &ly_raw, &rx_raw, &ry_raw, &lt, &rt)) {
-		//
-		// Unreachable as things stand, because I_GamepadPresent above has
-		// already established that a device is open. Cleared anyway: this is
-		// the one remaining way out of this function, and every other one
-		// leaves the axes defined. An exit that quietly keeps the last stick
-		// position is how a player ends up walking into a wall forever.
-		//
-		gamepad64.look_fx = gamepad64.look_fy = 0.f;
-		G_SetGamepadAxes(0.f, 0.f, 0.f, 0.f);
-		return;
-	}
+	I_GamepadPoll(now, &lx_raw, &ly_raw, &rx_raw, &ry_raw);
 
 	inner_dz = I_GamepadDeadZone();
 
@@ -906,8 +938,6 @@ static void I_GamepadUpdate(void) {
 		GAMEPAD_EXPO_LEFT, GAMEPAD_ANTI_DZ, &lx, &ly);
 	I_GamepadRadialCurve(rx_raw, ry_raw, inner_dz + GAMEPAD_RIGHT_DZ_BIAS,
 		GAMEPAD_OUTER_DZ, GAMEPAD_EXPO_RIGHT, GAMEPAD_ANTI_DZ, &rx, &ry);
-
-	I_GamepadPollButtons(now, lt, rt);
 
 	in_menu = (menuactive || gamestate != GS_LEVEL);
 
@@ -918,10 +948,17 @@ static void I_GamepadUpdate(void) {
 		// In game the stick drives analog movement instead, and the d-pad
 		// keeps whatever it is bound to, independently.
 		//
-		if (-ly > GAMEPAD_MENU_STICK_THRESH) { I_GamepadSetBit(now, SDL_GAMEPAD_BUTTON_DPAD_UP); }
-		if (-ly < -GAMEPAD_MENU_STICK_THRESH) { I_GamepadSetBit(now, SDL_GAMEPAD_BUTTON_DPAD_DOWN); }
-		if (lx < -GAMEPAD_MENU_STICK_THRESH) { I_GamepadSetBit(now, SDL_GAMEPAD_BUTTON_DPAD_LEFT); }
-		if (lx > GAMEPAD_MENU_STICK_THRESH) { I_GamepadSetBit(now, SDL_GAMEPAD_BUTTON_DPAD_RIGHT); }
+		const float push[4] = { -ly, ly, -lx, lx }; // in the order of gamepad_menudir
+		int i;
+
+		for (i = 0; i < 4; i++) {
+			const float thresh = I_GamepadTestBit(gamepad64.held, gamepad_menudir[i])
+				? GAMEPAD_MENU_STICK_RELEASE : GAMEPAD_MENU_STICK_PRESS;
+
+			if (push[i] > thresh) {
+				I_GamepadSetBit(now, gamepad_menudir[i]);
+			}
+		}
 	}
 
 	//

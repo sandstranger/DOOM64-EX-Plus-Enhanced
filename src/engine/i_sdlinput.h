@@ -73,10 +73,22 @@ boolean I_UpdateGrab(void);
 // and goes through the normal binding system, so all that state collapses
 // into one bitmask of what was held last tic, used for edge detection.
 //
+// Every connected device is open and they are read as one, so that a second
+// pad, or on Android the launcher's on-screen sticks (a virtual gamepad that
+// appears when one is first touched), neither turns the other off nor is
+// ignored because of it.
+//
+#define GAMEPAD_MAX_DEVICES     8
+
 typedef struct {
-	SDL_Gamepad* gamepad;
-	SDL_Joystick* joy;
-	SDL_JoystickID active_id;
+	SDL_JoystickID id;
+	SDL_Gamepad* gamepad;   // a device SDL has a mapping for, or
+	SDL_Joystick* joy;      // one it has none for
+} gamepad64_device_t;
+
+typedef struct {
+	gamepad64_device_t devices[GAMEPAD_MAX_DEVICES];
+	int             device_count;
 
 	// one bit per button index, as of the previous poll
 	unsigned int    held[(NUM_GAMEPADBTNS + 31) / 32];
