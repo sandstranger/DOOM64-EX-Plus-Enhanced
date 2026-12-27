@@ -111,6 +111,7 @@ typedef struct {
 	float		   joylookx;
 	float		   joylooky;
 	int            key[NUM_PCKEYS];
+	boolean        tapped[NUM_PCKEYS];	// pressed since the last command was built, let go or not
 	int            nextweapon;
 	int            sdclicktime;
 	int            fdclicktime;

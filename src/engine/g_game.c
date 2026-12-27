@@ -255,6 +255,7 @@ static CMD(Button) {
 	}
 	else {
 		pc->key[key]++;
+		pc->tapped[key] = true;
 
 		if (ButtonAction) {
 			pc->key[key] |= PCKF_DOUBLEUSE;
@@ -821,7 +822,7 @@ void OnAutoRunStateChanged (bool isAutorunEnabled){
 }
 #endif
 
-void G_BuildTiccmd(ticcmd_t* cmd) {
+static void G_BuildTiccmdFromInput(ticcmd_t* cmd) {
 	int                 i;
 	int                 speed;
 	int                 forward;
@@ -1134,6 +1135,35 @@ void G_BuildTiccmd(ticcmd_t* cmd) {
 }
 
 //
+// G_BuildTiccmd
+//
+// A key let go again before a command was built of its press (a quick tap on an on-screen button, or the tics that build none,
+// see NetUpdate) is held for one command: the shot was lost.
+//
+
+void G_BuildTiccmd(ticcmd_t* cmd) {
+	playercontrols_t* pc = &Controls;
+	boolean held[NUM_PCKEYS];
+	int i;
+
+	for (i = 0; i < NUM_PCKEYS; i++) {
+		held[i] = pc->tapped[i] && (pc->key[i] & PCKF_COUNTMASK) == 0;
+		pc->tapped[i] = false;
+		if (held[i]) {
+			pc->key[i]++;
+		}
+	}
+
+	G_BuildTiccmdFromInput(cmd);
+
+	for (i = 0; i < NUM_PCKEYS; i++) {
+		if (held[i] && (pc->key[i] & PCKF_COUNTMASK) > 0) {
+			pc->key[i]--;
+		}
+	}
+}
+
+//
 // G_SetGamepadAxes
 // [styd]
 //
@@ -1192,6 +1222,7 @@ void G_ClearInput(void) {
 	pc->nextweapon = wp_nochange;
 	for (i = 0; i < NUM_PCKEYS; i++) {
 		pc->key[i] = 0;
+		pc->tapped[i] = false;
 	}
 }
 

@@ -1122,6 +1122,25 @@ static int I_SDLtoDoomMouseState(Uint8 buttonstate) {
 }
 
 //
+// The buttons held, by their events. SDL's own state also has the finger that turns the view as the left one, whose press was
+// never sent, and it has not the launcher's on-screen mouse buttons.
+//
+
+static Uint8 mouse_buttons_held = 0;
+
+static void I_NoteMouseButton(const SDL_MouseButtonEvent* e) {
+	if (e->button < 1 || e->button > 8) {
+		return;
+	}
+	if (e->down) {
+		mouse_buttons_held |= SDL_BUTTON_MASK(e->button);
+	}
+	else {
+		mouse_buttons_held &= ~SDL_BUTTON_MASK(e->button);
+	}
+}
+
+//
 // I_ReadMouse
 //
 
@@ -1132,7 +1151,8 @@ void I_ReadMouse(void) {
 	static Uint8 lastmbtn = 0;
 
 	SDL_GetRelativeMouseState(&x, &y);
-	btn = SDL_GetMouseState(&mouse_x, &mouse_y);
+	SDL_GetMouseState(&mouse_x, &mouse_y);
+	btn = mouse_buttons_held;
 
 #if ANDROID
     cursor_x = mouse_x;
@@ -1274,8 +1294,6 @@ extern void RecalculateScreenResolution (int native_w, int native_h);
 
 void I_GetEvent(SDL_Event* Event) {
 	event_t event;
-	unsigned int mwheeluptic = 0, mwheeldowntic = 0;
-	unsigned int tic = gametic;
 #if ANDROID
     if (Event->window.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED){
 		const int width = Event->window.data1;
@@ -1354,6 +1372,7 @@ void I_GetEvent(SDL_Event* Event) {
 
 	case SDL_EVENT_MOUSE_BUTTON_DOWN:
 	case SDL_EVENT_MOUSE_BUTTON_UP:
+		I_NoteMouseButton(&Event->button);	// (its release comes as the focus goes)
 		if (!window_focused)
 			break;
 
@@ -1363,8 +1382,7 @@ void I_GetEvent(SDL_Event* Event) {
         }
 #endif
 		event.type = (Event->type == SDL_EVENT_MOUSE_BUTTON_UP) ? ev_mouseup : ev_mousedown;
-		event.data1 =
-			I_SDLtoDoomMouseState(SDL_GetMouseState(NULL, NULL));
+		event.data1 = I_SDLtoDoomMouseState(mouse_buttons_held);
 		event.data2 = event.data3 = 0;
 
 		D_PostEvent(&event);
@@ -1372,22 +1390,20 @@ void I_GetEvent(SDL_Event* Event) {
 		break;
 
 	case SDL_EVENT_MOUSE_WHEEL:
-		if (Event->wheel.y > 0) {
-			event.type = ev_keydown;
-			event.data1 = KEY_MWHEELUP;
-			mwheeluptic = tic;
-		}
-		else if (Event->wheel.y < 0) {
-			event.type = ev_keydown;
-			event.data1 = KEY_MWHEELDOWN;
-			mwheeldowntic = tic;
-		}
-		else
-			break;
+	{
+		// a press and its release for each step (the release never came: what counts presses had it held for good)
+		int steps = Event->wheel.integer_y;	// (parts of a step: SDL counts them up)
 
+		event.data1 = (steps > 0) ? KEY_MWHEELUP : KEY_MWHEELDOWN;
 		event.data2 = event.data3 = 0;
-		D_PostEvent(&event);
-		break;
+		for (steps = SDL_abs(steps); steps > 0; steps--) {
+			event.type = ev_keydown;
+			D_PostEvent(&event);
+			event.type = ev_keyup;
+			D_PostEvent(&event);
+		}
+	}
+	break;
 
 #ifndef ANDROID
 	case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -1422,20 +1438,6 @@ void I_GetEvent(SDL_Event* Event) {
 
 	default:
 		break;
-	}
-
-	if (mwheeluptic && mwheeluptic + 1 < tic) {
-		event.type = ev_keyup;
-		event.data1 = KEY_MWHEELUP;
-		D_PostEvent(&event);
-		mwheeluptic = 0;
-	}
-
-	if (mwheeldowntic && mwheeldowntic + 1 < tic) {
-		event.type = ev_keyup;
-		event.data1 = KEY_MWHEELDOWN;
-		D_PostEvent(&event);
-		mwheeldowntic = 0;
 	}
 }
 
