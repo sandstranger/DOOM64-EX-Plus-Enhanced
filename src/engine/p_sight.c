@@ -197,6 +197,11 @@ boolean P_CrossSubsector(int num) {
 		front = seg->frontsector;
 		back = seg->backsector;
 
+		// (made two sided later, by a macro: there is nothing behind it)
+		if (!back) {
+			return false;
+		}
+
 		// no wall to block sight with?
 		if (front->floorheight == back->floorheight
 			&& front->ceilingheight == back->ceilingheight) {

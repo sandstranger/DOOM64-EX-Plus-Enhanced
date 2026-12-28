@@ -19,6 +19,8 @@
 //
 //-----------------------------------------------------------------------------
 
+#include <SDL3/SDL_stdinc.h>
+
 #include "con_cvar.h"
 #include "i_video.h"
 #include "i_sdlinput.h"
@@ -128,9 +130,9 @@ void CON_CvarSet(char* var_name, char* value) {
 //
 
 void CON_CvarSetValue(char* var_name, float value) {
-	char val[32];
+	char val[64];
 
-	sprintf(val, "%f", value);
+	SDL_snprintf(val, sizeof(val), "%f", value);
 	CON_CvarSet(var_name, val);
 }
 

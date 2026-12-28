@@ -1884,7 +1884,13 @@ char savename[256];
 //
 
 void G_LoadGame(const char* name) {
-	dstrcpy(savename, name);
+	// a damaged file: the game goes on where it is
+	if (!P_CheckSaveGame(name)) {
+		players[consoleplayer].message = "couldn't load game!";
+		return;
+	}
+
+	SDL_strlcpy(savename, name, sizeof(savename));
 	gameaction = ga_loadgame;
 }
 
@@ -1898,7 +1904,8 @@ void G_DoLoadGame(void) {
 	CON_DPrintf("--------Loading game--------\n");
 
 	if (!P_ReadSaveGame(savename)) {
-		gameaction = ga_nothing;
+		// the level that was played is gone already (P_Stop): a level has to be there for P_Start
+		G_DoLoadLevel();
 		players[consoleplayer].message = "couldn't load game!";
 		return;
 	}

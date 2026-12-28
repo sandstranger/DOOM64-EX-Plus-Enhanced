@@ -359,7 +359,7 @@ byte* I_PNGReadData(int lump, bool palette, bool nopack, bool alpha,
                     char palname[9];
                     int pallump;
 
-                    SDL_snprintf(palname, sizeof(palname), "P%s", lumpinfo[lump].name);
+                    SDL_snprintf(palname, sizeof(palname), "P%.8s", lumpinfo[lump].name);
                     pallump = W_CheckNumForName(palname);
 
                     if(pallump != -1) {
@@ -376,9 +376,7 @@ byte* I_PNGReadData(int lump, bool palette, bool nopack, bool alpha,
                 else if (bit_depth >= 8) {
                     png_colorp pallump;
                     char palname[9];
-                    sprintf(palname, "PAL");
-                    dstrncpy(palname + 3, lumpinfo[lump].name, 4);
-                    sprintf(palname + 7, "%i", palindex);
+                    SDL_snprintf(palname, sizeof(palname), "PAL%.4s%i", lumpinfo[lump].name, palindex);
                     if (W_CheckNumForName(palname) != -1) {
                         pallump = W_CacheLumpName(palname, PU_STATIC);
                         for (i = 0; i < num_pal && i < 256; i++) {
@@ -559,9 +557,7 @@ uint64_t I_PNGSourceKey(int lump, bool alpha, int palindex) {
         }
 
         dmemset(palname, 0, sizeof(palname));
-        sprintf(palname, "PAL");
-        dstrncpy(palname + 3, lumpinfo[lump].name, 4);
-        sprintf(palname + 7, "%i", palindex);
+        SDL_snprintf(palname, sizeof(palname), "PAL%.4s%i", lumpinfo[lump].name, palindex);
         pallump = W_CheckNumForName(palname);
         if (pallump != -1) {
             hash = I_PNGKeyLump(hash, pallump);

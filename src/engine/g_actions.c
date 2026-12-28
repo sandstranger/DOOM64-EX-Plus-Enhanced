@@ -255,7 +255,7 @@ alist_t* DoRunActions(alist_t* al, boolean free) {
 
 			if (!al->param[0]) {
 				char str[256];
-				sprintf(str, "%s: %s (%s)", cvar->name, cvar->string, cvar->defvalue);
+				SDL_snprintf(str, sizeof(str), "%s: %s (%s)", cvar->name, cvar->string, cvar->defvalue);
 				CON_AddLine(str, dstrlen(str));
 			}
 			else {
@@ -309,7 +309,7 @@ void TryActions(alist_t* al, boolean up) {
 			return;
 		}
 
-		dstrcpy(buff, al->cmd);
+		SDL_strlcpy(buff, al->cmd, sizeof(buff));
 		buff[0] = '-';
 		action = FindAction(buff);
 		if (action) {
@@ -1067,7 +1067,7 @@ void G_UnregisterAction(char* name) {
 	action_t* tree;
 	char        buff[256];
 
-	dstrcpy(buff, name);
+	SDL_strlcpy(buff, name, sizeof(buff));
 	dstrlwr(buff);
 
 	action = FindAction(buff);
@@ -1233,7 +1233,7 @@ static boolean IsSameAction(char* cmd, alist_t* al) {
 	if (!dstrcmp(al->cmd, "weapon")) {
 		{
 			char buff[256];
-			sprintf(buff, "%s %s", al->cmd, al->param[0]);
+			SDL_snprintf(buff, sizeof(buff), "%s %s", al->cmd, al->param[0] ? al->param[0] : "");
 			if (!dstrcmp(cmd, buff)) {
 				return true;
 			}

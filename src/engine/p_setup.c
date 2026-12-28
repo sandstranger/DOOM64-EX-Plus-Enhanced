@@ -375,6 +375,21 @@ void P_LoadLights(int lump) {
 }
 
 //
+// P_ReadLumpShort
+// The next short of a map's lump. The lumps of a map lie at any address in the map's own wad, odd ones too
+//
+
+static short P_ReadLumpShort(short** data) {
+	const byte* bytes = (const byte*)*data;
+	short value;
+
+	SDL_memcpy(&value, bytes, sizeof(value));
+	(*data)++;
+
+	return SHORT(value);
+}
+
+//
 // P_LoadMacros
 //
 
@@ -397,8 +412,8 @@ void P_LoadMacros(int lump) {
 
 	data = (short*)W_GetMapLump(lump);
 
-	macros.macrocount = SHORT(*data++);
-	macros.specialcount = SHORT(*data++);
+	macros.macrocount = P_ReadLumpShort(&data);
+	macros.specialcount = P_ReadLumpShort(&data);
 	macros.def = Z_Calloc(macros.macrocount * sizeof(macrodef_t), PU_LEVEL, NULL);
 
 	CON_DPrintf("%i macros\n", macros.macrocount);
@@ -406,16 +421,16 @@ void P_LoadMacros(int lump) {
 	for (i = 0; i < macros.macrocount; i++) {
 		macrodata_t* mdata;
 
-		macros.def[i].count = SHORT(*data++);
+		macros.def[i].count = P_ReadLumpShort(&data);
 		count = macros.def[i].count + 1;
 
 		macros.def[i].data = Z_Calloc(sizeof(macrodata_t) * count, PU_LEVEL, NULL);
 		mdata = macros.def[i].data;
 
 		for (j = 0; j < count; j++) {
-			mdata[j].id = SHORT(*data++);
-			mdata[j].tag = SHORT(*data++);
-			mdata[j].special = SHORT(*data++);
+			mdata[j].id = P_ReadLumpShort(&data);
+			mdata[j].tag = P_ReadLumpShort(&data);
+			mdata[j].special = P_ReadLumpShort(&data);
 		}
 	}
 
@@ -480,9 +495,12 @@ void P_LoadLeafs(int lump) {
 		int     next;
 
 		while (((byte*)src - (byte*)mlf) < length) {
+			short* rover = src;
+			short num = P_ReadLumpShort(&rover);
+
 			count++;
-			size += (word)SHORT(*src);
-			next = (SHORT(*src) << 2) + 2;
+			size += (word)num;
+			next = (num << 2) + 2;
 			src += (next >> 1);
 		}
 	}
@@ -503,7 +521,7 @@ void P_LoadLeafs(int lump) {
 	count = 0;
 
 	for (i = 0; i < numleafs; i++, ss++) {
-		ss->numleafs = (word)SHORT(*mlf++);
+		ss->numleafs = (word)P_ReadLumpShort(&mlf);
 		ss->leaf = (lf - leafs);
 
 		if (ss->numleafs) {
@@ -511,19 +529,19 @@ void P_LoadLeafs(int lump) {
 			int seg;
 
 			for (j = 0; j < ss->numleafs; j++, lf++) {
-				vertex = (word)SHORT(*mlf++);
-				if (vertex > numvertexes) {
+				vertex = (word)P_ReadLumpShort(&mlf);
+				if (vertex >= numvertexes) {
 					I_Error("P_LoadLeafs: vertex out of range: %i - %i\n", vertex, numvertexes);
 				}
 
 				lf->vertex = &vertexes[vertex];
 
-				seg = SHORT(*mlf++);
+				seg = P_ReadLumpShort(&mlf);
 				if (seg == -1) {
 					lf->seg = NULL;
 				}
 				else {
-					if (seg > numsegs) {
+					if (seg >= numsegs) {
 						if (!devparm) {
 							I_Error("P_LoadLeafs: seg out of range: %i - %i\n", seg, numsegs);
 						}

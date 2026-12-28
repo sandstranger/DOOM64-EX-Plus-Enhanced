@@ -244,11 +244,19 @@ void EV_VerticalDoor(line_t* line, mobj_t* thing) {
 
 	side = 0;   // only front sides can be used
 
+	// a door line without a back side (MAP29 has one): there is no door behind it
+	if (line->sidenum[side ^ 1] == NO_SIDE_INDEX) {
+		return;
+	}
+
 	// if the sector has an active thinker, use it
 	sec = sides[line->sidenum[side ^ 1]].sector;
 
 	if (sec->specialdata) {
 		door = sec->specialdata;
+		if (door->thinker.function.acp1 != (actionf_p1)T_VerticalDoor) {
+			return;    // something else moves this sector: not a door's data
+		}
 		switch (SPECIALMASK(line->special)) {
 		case 1: // ONLY FOR "RAISE" DOORS, NOT "OPEN"s
 		case 117:

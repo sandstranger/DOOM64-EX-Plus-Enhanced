@@ -739,8 +739,8 @@ static void FindResponseFile(void) {
 			fseek(handle, 0, SEEK_END);
 			size = ftell(handle);
 			fseek(handle, 0, SEEK_SET);
-			file = (char*)malloc(size);
-			fread(file, size, 1, handle);
+			file = (char*)malloc(size + 1);
+			size = (int)fread(file, 1, size, handle);
 			fclose(handle);
 
 			// KEEP ALL CMDLINE ARGS FOLLOWING @RESPONSEFILE ARG

@@ -375,7 +375,7 @@ void T_Sequence(sequenceGlow_t* seq) {
 		seq->start = 0;
 		break;
 	case 0:		    /* CHECK */
-		if (!seq->headsector->lightlevel)
+		if (!seq->headsector || !seq->headsector->lightlevel)
 			return;
 
 		seq->start = 1;

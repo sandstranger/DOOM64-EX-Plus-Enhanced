@@ -1274,7 +1274,7 @@ boolean PIT_ChangeSector(mobj_t* thing)
                     // green blood
                     mo = P_SpawnMobj(thing->x, thing->y, thing->z + thing->height / 2, MT_BLOOD_GREEN);
                 }
-                else if (m_reworkedBaronofHell.value == 0) {
+                else {
                     // vanilla red blood
                     mo = P_SpawnMobj(thing->x, thing->y, thing->z + thing->height / 2, MT_BLOOD);
                 }

@@ -23,6 +23,7 @@
 
 #include "p_mobj.h"
 #include "i_system.h"
+#include "con_console.h"
 #include "z_zone.h"
 #include "m_fixed.h"
 #include "m_random.h"
@@ -1118,6 +1119,11 @@ mobj_t* P_SpawnMapThing(mapthing_t* mthing) {
 		if (mthing->type == mobjinfo[i].doomednum) {
 			break;
 		}
+	}
+
+	if (i == NUMMOBJTYPES) {	// a thing this game doesn't know
+		CON_Warnf("P_SpawnMapThing: unknown type %i\n", mthing->type);
+		return NULL;
 	}
 
 	// don't spawn keycards and players in deathmatch

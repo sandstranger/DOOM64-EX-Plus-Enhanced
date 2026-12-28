@@ -24,6 +24,8 @@
 //
 //-----------------------------------------------------------------------------
 
+#include <SDL3/SDL_stdinc.h>
+
 #include <stdio.h>
 #include "r_dynlights.h"
 
@@ -928,10 +930,10 @@ void ST_Drawer(void) {
 			dmemset(&str, 0, 128);
 
 			if (map->type == 2) {
-				sprintf(str, "%s", map->mapname);
+				SDL_snprintf(str, sizeof(str), "%s", map->mapname);
 			}
 			else {
-				sprintf(str, "Level %i: %s", gamemap, map->mapname);
+				SDL_snprintf(str, sizeof(str), "Level %i: %s", gamemap, map->mapname);
 			}
 
 			Draw_Text(20, 20, ST_MSGCOLOR(0xff), 1, false, str);
@@ -988,12 +990,12 @@ void ST_Drawer(void) {
 
 	if (p_usecontext.value) {
 		if (P_UseLines(&players[consoleplayer], true)) {
-			char usestring[16];
-			char contextstring[32];
+			char usestring[64];	// (as long as all the names G_GetActionBindings puts together)
+			char contextstring[80];
 			float x;
 
 			G_GetActionBindings(usestring, "+use");
-			sprintf(contextstring, "(%s)Use", usestring);
+			SDL_snprintf(contextstring, sizeof(contextstring), "(%s)Use", usestring);
 
 			x = (160 / 0.75f) - ((dstrlen(contextstring) * 8) / 2);
 
@@ -1160,6 +1162,8 @@ void ST_UpdateFlash(void) {
 		st_flash_target_g = 1.0f;
 		st_flash_target_b = 0.0f;
 		st_flash_target_a = (float)((p->bonuscount + 8) << 1) / 255.0f;
+		if (st_flash_target_a > 1.0f) st_flash_target_a = 1.0f;
+		if (!(st_flash_target_a > 0.0f)) st_flash_target_a = 0.0f;
 	}
 
 	st_flash_r = (byte)(st_flash_target_r * 255.0f);
@@ -1236,7 +1240,7 @@ void ST_Init(void) {
 void ST_AddChatMsg(char* msg, int player) {
 	char str[MAXCHATSIZE];
 
-	sprintf(str, "%s: %s", player_names[player], msg);
+	SDL_snprintf(str, sizeof(str), "%s: %s", player_names[player], msg);
 	dmemset(stchat[st_chatcount].msg, 0, MAXCHATSIZE);
 	dmemcpy(stchat[st_chatcount].msg, str, dstrlen(str));
 	stchat[st_chatcount].tics = MAXCHATTIME;
@@ -1298,7 +1302,7 @@ static void ST_DrawChatText(void) {
 	if (st_chatOn) {
 		char tmp[MAXCHATSIZE + 1];
 
-		sprintf(tmp, "%s_", st_chatstring[consoleplayer]);
+		SDL_snprintf(tmp, sizeof(tmp), "%s_", st_chatstring[consoleplayer]);
 		Draw_Text(STCHATX, STCHATY + 8, WHITE, 0.5f, false, tmp);
 	}
 }
@@ -1448,7 +1452,9 @@ static void ST_EatChatMsg(void) {
 			st_chatstring[i][MAX(len--, 0)] = 0;
 			break;
 		default:
-			st_chatstring[i][len] = c;
+			if (len < MAXCHATSIZE - 1) {
+				st_chatstring[i][len] = c;
+			}
 			break;
 		}
 	}

@@ -85,14 +85,14 @@ void G_WriteDemoTiccmd(ticcmd_t* cmd) {
 	char buf[8];
 	char* p = buf;
 
-	*demo_p++ = (byte)cmd->forwardmove;        // int8
-	*demo_p++ = (byte)cmd->sidemove;           // int8
-	*demo_p++ = (byte)(cmd->angleturn & 0xff); // lo
-	*demo_p++ = (byte)(cmd->angleturn >> 8);   // hi
-	*demo_p++ = (byte)(cmd->pitch & 0xff);     // lo
-	*demo_p++ = (byte)(cmd->pitch >> 8);       // hi
-	*demo_p++ = (byte)cmd->buttons;
-	*demo_p++ = (byte)cmd->buttons2;
+	*p++ = (byte)cmd->forwardmove;        // int8
+	*p++ = (byte)cmd->sidemove;           // int8
+	*p++ = (byte)(cmd->angleturn & 0xff); // lo
+	*p++ = (byte)(cmd->angleturn >> 8);   // hi
+	*p++ = (byte)(cmd->pitch & 0xff);     // lo
+	*p++ = (byte)(cmd->pitch >> 8);       // hi
+	*p++ = (byte)cmd->buttons;
+	*p++ = (byte)cmd->buttons2;
 
 	if (fwrite(buf, p - buf, 1, demofp) != 1) {
 		I_Error("G_WriteDemoTiccmd: error writing demo");
@@ -114,8 +114,7 @@ void G_RecordDemo(const char* name) {
 	demofp = NULL;
 	endDemo = false;
 
-	dstrcpy(demoname, name);
-	dstrcat(demoname, ".lmp");
+	SDL_snprintf(demoname, sizeof(demoname), "%s.lmp", name);
 	if (access(demoname, F_OK))
 	{
 		demofp = fopen(demoname, "wb");
@@ -124,7 +123,7 @@ void G_RecordDemo(const char* name) {
 		int demonum = 0;
 
 		while (demonum < 10000) {
-			sprintf(demoname, "%s%i.lmp", name, demonum);
+			SDL_snprintf(demoname, sizeof(demoname), "%s%i.lmp", name, demonum);
 			if (access(demoname, F_OK))
 			{
 				demofp = fopen(demoname, "wb");
@@ -138,6 +137,11 @@ void G_RecordDemo(const char* name) {
 			I_Error("G_RecordDemo: file %s already exists", demoname);
 			return;
 		}
+	}
+
+	if (!demofp) {
+		I_Error("G_RecordDemo: couldn't create %s", demoname);
+		return;
 	}
 
 	CON_DPrintf("--------Recording %s--------\n", demoname);

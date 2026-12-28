@@ -300,7 +300,7 @@ rcolor R_SplitLineColor(seg_t* line, byte side) {
 	g2 = ((g2 / height) * sideheight2);
 	b2 = ((b2 / height) * sideheight2);
 
-	return D_RGBA((byte)MIN((r1 + r2), 0xff), (byte)MIN((g1 + g2), 0xff), (byte)MIN((b1 + b2), 0xff), 0xff);
+	return D_RGBA((byte)MAX(MIN((r1 + r2), 0xff), 0), (byte)MAX(MIN((g1 + g2), 0xff), 0), (byte)MAX(MIN((b1 + b2), 0xff), 0), 0xff);
 }
 
 //

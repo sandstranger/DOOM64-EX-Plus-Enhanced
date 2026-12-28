@@ -172,7 +172,7 @@ void Draw_Sprite2D(int type, int rot, int frame, int x, int y,
 //
 //
 
-static vtx_t vtxstring[MAX_MESSAGE_SIZE];
+static vtx_t vtxstring[MAX_MESSAGE_SIZE * 4];	// four for each character
 
 //
 // Draw_Text
@@ -193,7 +193,7 @@ int Draw_Text(int x, int y, rcolor color, float scale,
 	boolean fill = false;
 
 	va_start(va, string);
-	vsprintf(msg, string, va);
+	SDL_vsnprintf(msg, sizeof(msg), string, va);
 	va_end(va);
 
 	GL_SetState(GLSTATE_BLEND, 1);
@@ -308,7 +308,7 @@ int Draw_TextSecret(int x, int y, rcolor color, float scale,
 	boolean fill = false;
 
 	va_start(va, string);
-	vsprintf(msg, string, va);
+	SDL_vsnprintf(msg, sizeof(msg), string, va);
 	va_end(va);
 
 	GL_SetState(GLSTATE_BLEND, 1);
@@ -863,6 +863,11 @@ void Draw_Number(int x, int y, int num, int type, rcolor c) {
 	int j;
 	char str[2];
 
+	// (the digits of a negative number are negative: no such symbols)
+	if (num < 0) {
+		num = 0;
+	}
+
 	for (count = 0, j = 0; count < 16; count++, j++) {
 		digits[j] = num % 10;
 		nx += symboldata[SM_NUMBERS + digits[j]].w;
@@ -884,7 +889,7 @@ void Draw_Number(int x, int y, int num, int type, rcolor c) {
 		}
 
 		while (count >= 0) {
-			sprintf(str, "%i", digits[j]);
+			SDL_snprintf(str, sizeof(str), "%i", digits[j]);
 			Draw_BigText(x, y, c, str);
 
 			x += symboldata[SM_NUMBERS + digits[j]].w;
@@ -903,7 +908,7 @@ void Draw_Number(int x, int y, int num, int type, rcolor c) {
 		while (count >= 0) {
 			x -= symboldata[SM_NUMBERS + digits[j]].w;
 
-			sprintf(str, "%i", digits[j]);
+			SDL_snprintf(str, sizeof(str), "%i", digits[j]);
 			Draw_BigText(x, y, c, str);
 
 			count--;
@@ -1195,7 +1200,7 @@ float Draw_ConsoleText(float x, float y, rcolor color,
 	int pic;
 
 	va_start(va, string);
-	vsprintf(msg, string, va);
+	SDL_vsnprintf(msg, sizeof(msg), string, va);
 	va_end(va);
 
 	pic = GL_BindGfxTexture("CONFONT", true);

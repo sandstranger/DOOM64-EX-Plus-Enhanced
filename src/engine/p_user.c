@@ -663,9 +663,9 @@ void P_PlayerThink(player_t* player) {
                 newweapon = wp_fist;
             }
 
-            if (player->weaponowned[newweapon] &&
-                newweapon != player->readyweapon &&
-                newweapon < NUMWEAPONS) {
+            if (newweapon < NUMWEAPONS &&
+                player->weaponowned[newweapon] &&
+                newweapon != player->readyweapon) {
                 player->pendingweapon = newweapon;
             }
         }

@@ -608,7 +608,7 @@ int W_GetNumForName(const char* name) {
 //
 
 int W_LumpLength(int lump) {
-	if (lump >= numlumps) {
+	if (lump < 0 || lump >= numlumps) {
 		I_Error("W_LumpLength: %i >= numlumps", lump);
 	}
 
@@ -626,7 +626,7 @@ void W_ReadLump(int lump, void* dest)
 	int c;
 	lumpinfo_t* l;
 
-	if (lump >= numlumps) {
+	if (lump < 0 || lump >= numlumps) {
 		I_Error("W_ReadLump: %i >= numlumps", lump);
 	}
 
@@ -923,8 +923,7 @@ static void W_KPFInit(void)
 					}
 					else {
 						I_Printf("W_KPFInit: Failed to add in-memory %s from %s (%s)\n", ov->name8, kpf, inner);
-						free(data);
-						data = NULL;
+						data = NULL;	// (W_AddMemoryLump has freed it)
 					}
 				}
 			}

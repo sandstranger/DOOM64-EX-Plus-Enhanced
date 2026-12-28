@@ -728,7 +728,7 @@ static void InitSpriteTextures(void) {
 
 				// increase count until a palette is found
 				for (p = 1; p < 10; p++) {
-					sprintf(palname, "PAL%s%i", sprnames[j], p);
+					SDL_snprintf(palname, sizeof(palname), "PAL%s%i", sprnames[j], p);
 					if (W_CheckNumForName(palname) != -1) {
 						palcnt++;
 						spritecount[i]++;

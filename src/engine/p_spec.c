@@ -557,7 +557,7 @@ static int P_ModifyLine(int tag1, int tag2, int type) {
 				sides[line1->sidenum[0]].midtexture = sides[line2->sidenum[0]].midtexture;
 				sides[line1->sidenum[0]].toptexture = sides[line2->sidenum[0]].toptexture;
 
-				if (line1->flags & ML_TWOSIDED || line1->sidenum[1] != NO_SIDE_INDEX) {
+				if (line1->sidenum[1] != NO_SIDE_INDEX && line2->sidenum[1] != NO_SIDE_INDEX) {
 					sides[line1->sidenum[1]].bottomtexture = sides[line2->sidenum[1]].bottomtexture;
 					sides[line1->sidenum[1]].midtexture = sides[line2->sidenum[1]].midtexture;
 					sides[line1->sidenum[1]].toptexture = sides[line2->sidenum[1]].toptexture;

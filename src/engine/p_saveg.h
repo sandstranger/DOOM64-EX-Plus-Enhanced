@@ -28,6 +28,7 @@
 #define SAVESTRINGSIZE  16
 
 char* P_GetSaveGameName(int num);
+boolean P_CheckSaveGame(const char* name);
 boolean P_WriteSaveGame(char* description, int slot);
 boolean P_ReadSaveGame(char* name);
 boolean P_QuickReadSaveHeader(char* name, char* date, int* thumbnail, int* skill, int* map);

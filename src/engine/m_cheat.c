@@ -171,7 +171,7 @@ static void _dprintf(const char* s, ...) {
 	va_list    va;
 
 	va_start(va, s);
-	vsprintf(msg, s, va);
+	SDL_vsnprintf(msg, sizeof(msg), s, va);
 	va_end(va);
 
 	players[consoleplayer].message = msg;

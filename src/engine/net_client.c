@@ -14,6 +14,8 @@
 // 
 //------------------------------------------------------------------------------
 
+#include <SDL3/SDL_stdinc.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -999,9 +1001,13 @@ static void NET_CL_ParseCvarUpdate(net_packet_t* packet)
 	cvarname = NET_ReadString(packet);
 	cvarvalue = NET_ReadString(packet);
 
+	if (cvarname == NULL || cvarvalue == NULL) {
+		return;
+	}
+
 	CON_CvarSet(cvarname, cvarvalue);
 
-	sprintf(str, "%s changed to %s", cvarname, cvarvalue);
+	SDL_snprintf(str, sizeof(str), "%s changed to %s", cvarname, cvarvalue);
 	ST_Notification(str);
 }
 

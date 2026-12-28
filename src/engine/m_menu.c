@@ -3158,7 +3158,7 @@ void M_DrawFeaturesMenu(void) {
 	char mapNameDisplay[64];
 
 	sprintf(levelDisplay, "MAP%02d", map->mapid);
-	sprintf(mapNameDisplay, "%s", map->mapname);
+	SDL_snprintf(mapNameDisplay, sizeof(mapNameDisplay), "%s", map->mapname);
 
 	M_DrawSmbString(levelDisplay, &featuresDef, features_levels);
 

@@ -247,7 +247,7 @@ mobj_t* P_CheckOnMobj(mobj_t* thing);
 void        P_CheckChaseCamPosition(mobj_t* target, mobj_t* camera, fixed_t x, fixed_t y);
 
 #define MAXSPECIALCROSS 128
-#define MAXTHINGSPEC	8
+#define MAXTHINGSPEC	MAXSPECIALCROSS		// was 8 while PIT_CheckLine writes up to MAXSPECIALCROSS
 
 extern mobj_t*	linetarget;    // who got hit (or NULL)
 extern mobj_t*	blockthing;

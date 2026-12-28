@@ -33,6 +33,11 @@
 #include "doomstat.h"
 #include "info.h"
 #include "m_password.h"
+#include "con_console.h"
+#include "gl_texture.h"
+#include "r_things.h"
+#include "w_wad.h"
+#include <SDL3/SDL_stdinc.h>
 
 #include "d_englsh.h"
 #include "m_misc.h"
@@ -123,6 +128,40 @@ static void saveg_write32(int value) {
 
 //------------------------------------------------------------------------
 //
+// An index of the file into an array of the running game. One out of the array's range means a damaged file:
+// P_ReadSaveGame gives up then, and until it does nothing outside of the array is touched
+//
+
+static boolean save_damaged = false;
+
+static int saveg_read_index(int count) {
+    int index = saveg_read32();
+
+    if (index < 0 || index >= count) {
+        save_damaged = true;
+        return 0;
+    }
+
+    return index;
+}
+
+//
+// The states of the weapons (S_SAWA to S_LASERGLIGHT) and those of the things are in one table, but their actions take
+// other arguments: a thing in a state of a weapon would be a crash
+//
+
+static int saveg_read_state(boolean weapon) {
+    int state = saveg_read_index(NUMSTATES);
+
+    if (state != S_NULL && (state >= S_SAWA && state <= S_LASERGLIGHT) != weapon) {
+        save_damaged = true;
+        return S_NULL;
+    }
+
+    return state;
+}
+
+//
 // Pad to 4-byte boundaries
 //
 //------------------------------------------------------------------------
@@ -179,6 +218,12 @@ static void saveg_setup_mobjread(void) {
 
     // get count and allocate table
     savegmobjnum = saveg_read32();
+
+    // (each takes more than 100 bytes of the file)
+    if (savegmobjnum <= 0 || (uint64_t)savegmobjnum > save_length / 100) {
+        save_damaged = true;
+        savegmobjnum = 0;
+    }
     savegmobj = (savegmobj_t*)Z_Alloca(sizeof(savegmobj_t) * savegmobjnum);
 
     // read and add mobjs
@@ -186,6 +231,17 @@ static void saveg_setup_mobjread(void) {
         savegmobj[i].index = i + 1;
         savegmobj[i].mobj = Z_Calloc(sizeof(mobj_t), PU_LEVEL, NULL);
     }
+}
+
+static int saveg_read_texture(void) {
+    int texture = (word)saveg_read16();
+
+    if (texture >= numtextures) {
+        save_damaged = true;
+        return 0;
+    }
+
+    return texture;
 }
 
 static void saveg_write_mobjindex(mobj_t* mobj) {
@@ -346,11 +402,16 @@ static void saveg_read_mobj_t(mobj_t* mo) {
     mo->sprev = saveg_read_mobjindex();
     mo->angle = saveg_read32();
     mo->pitch = saveg_read32();
-    mo->sprite = saveg_read32();
+    mo->sprite = saveg_read_index((int)numsprites);
     mo->frame = saveg_read32();
+    if (spriteinfo[mo->sprite].numframes > 0 && (mo->frame & FF_FRAMEMASK) >= spriteinfo[mo->sprite].numframes) {
+        save_damaged = true;
+        mo->frame = 0;
+    }
     mo->bnext = saveg_read_mobjindex();
     mo->bprev = saveg_read_mobjindex();
-    mo->subsector = &subsectors[saveg_read32() - numsubsectors];
+    saveg_read32();    // the subsector: P_SetThingPosition finds it from the position
+    mo->subsector = NULL;
     mo->floorz = saveg_read32();
     mo->ceilingz = saveg_read32();
     mo->radius = saveg_read32();
@@ -359,21 +420,21 @@ static void saveg_read_mobj_t(mobj_t* mo) {
     mo->momy = saveg_read32();
     mo->momz = saveg_read32();
     mo->validcount = saveg_read32();
-    mo->state = &states[saveg_read32()];
-    mo->type = saveg_read32();
+    mo->state = &states[saveg_read_state(false)];
+    mo->type = saveg_read_index(NUMMOBJTYPES);
     mo->tics = saveg_read32();
     mo->flags = saveg_read32();
     mo->health = saveg_read32();
     mo->alpha = saveg_read32();
     mo->blockflag = saveg_read32();
-    mo->movedir = saveg_read32();
+    mo->movedir = saveg_read_index(9);    // (DI_NODIR is the last)
     mo->movecount = saveg_read32();
 
     saveg_set_mobjtarget(&mo->target, saveg_read_mobjindex());
 
     mo->reactiontime = saveg_read32();
     mo->threshold = saveg_read32();
-    pl = saveg_read32();
+    pl = saveg_read_index(MAXPLAYERS + 1);
     mo->player = pl > 0 ? &players[pl - 1] : NULL;
     saveg_read_mapthing_t(&mo->spawnpoint);
 
@@ -392,7 +453,7 @@ static void saveg_read_mobj_t(mobj_t* mo) {
 static void saveg_read_pspdef_t(pspdef_t* psp) {
     int state;
 
-    state = saveg_read32();
+    state = saveg_read_state(true);
 
     psp->state = state > 0 ? &states[state] : NULL;
     psp->tics = saveg_read32();
@@ -487,7 +548,7 @@ static void saveg_read_player_t(player_t* p) {
     int i;
 
     p->mo = saveg_read_mobjindex();
-    p->playerstate = saveg_read32();
+    p->playerstate = saveg_read_index(PST_REBORN + 1);
     saveg_read_ticcmd_t(&p->cmd);
     p->viewz = saveg_read32();
     p->viewheight = saveg_read32();
@@ -514,8 +575,8 @@ static void saveg_read_player_t(player_t* p) {
         p->frags[i] = saveg_read32();
     }
 
-    p->readyweapon = saveg_read32();
-    p->pendingweapon = saveg_read32();
+    p->readyweapon = saveg_read_index(NUMWEAPONS);
+    p->pendingweapon = saveg_read_index(wp_nochange + 1);
 
     for (i = 0; i < NUMWEAPONS; i++) {
         p->weaponowned[i] = saveg_read32();
@@ -575,7 +636,7 @@ static void saveg_write_ceiling_t(void* data) {
 static void saveg_read_ceiling_t(void* data) {
     ceiling_t* ceiling = (ceiling_t*)data;
     ceiling->type = saveg_read32();
-    ceiling->sector = &sectors[saveg_read32()];
+    ceiling->sector = &sectors[saveg_read_index(numsectors)];
     ceiling->bottomheight = saveg_read32();
     ceiling->topheight = saveg_read32();
     ceiling->speed = saveg_read32();
@@ -608,7 +669,7 @@ static void saveg_write_vldoor_t(void* data) {
 static void saveg_read_vldoor_t(void* data) {
     vldoor_t* door = (vldoor_t*)data;
     door->type = saveg_read32();
-    door->sector = &sectors[saveg_read32()];
+    door->sector = &sectors[saveg_read_index(numsectors)];
     door->topheight = saveg_read32();
     door->bottomheight = saveg_read32();
     door->speed = saveg_read32();
@@ -641,10 +702,13 @@ static void saveg_read_floormove_t(void* data) {
     floormove_t* floor = (floormove_t*)data;
     floor->type = saveg_read32();
     floor->crush = saveg_read32();
-    floor->sector = &sectors[saveg_read32()];
+    floor->sector = &sectors[saveg_read_index(numsectors)];
     floor->direction = saveg_read32();
     floor->newspecial = saveg_read32();
     floor->texture = saveg_read16();
+    if (floor->texture < 0 || floor->texture >= numtextures) {
+        floor->texture = 0;    // (most kinds of floors never set it: no sign of a damaged file)
+    }
     floor->floordestheight = saveg_read32();
     floor->speed = saveg_read32();
     floor->instant = saveg_read32();
@@ -667,7 +731,7 @@ static void saveg_write_splitmove_t(void* data) {
 
 static void saveg_read_splitmove_t(void* data) {
     splitmove_t* split = (splitmove_t*)data;
-    split->sector = &sectors[saveg_read32()];
+    split->sector = &sectors[saveg_read_index(numsectors)];
     split->ceildest = saveg_read32();
     split->flrdest = saveg_read32();
     split->ceildir = saveg_read32();
@@ -698,7 +762,7 @@ static void saveg_write_plat_t(void* data) {
 
 static void saveg_read_plat_t(void* data) {
     plat_t* plat = (plat_t*)data;
-    plat->sector = &sectors[saveg_read32()];
+    plat->sector = &sectors[saveg_read_index(numsectors)];
     plat->speed = saveg_read32();
     plat->low = saveg_read32();
     plat->high = saveg_read32();
@@ -726,7 +790,7 @@ static void saveg_write_lightflash_t(void* data) {
 
 static void saveg_read_lightflash_t(void* data) {
     lightflash_t* lf = (lightflash_t*)data;
-    lf->sector = &sectors[saveg_read32()];
+    lf->sector = &sectors[saveg_read_index(numsectors)];
     lf->count = saveg_read32();
     lf->special = saveg_read32();
 }
@@ -747,7 +811,7 @@ static void saveg_write_strobe_t(void* data) {
 
 static void saveg_read_strobe_t(void* data) {
     strobe_t* strobe = (strobe_t*)data;
-    strobe->sector = &sectors[saveg_read32()];
+    strobe->sector = &sectors[saveg_read_index(numsectors)];
     strobe->count = saveg_read32();
     strobe->maxlight = saveg_read32();
     strobe->darktime = saveg_read32();
@@ -772,7 +836,7 @@ static void saveg_write_glow_t(void* data) {
 
 static void saveg_read_glow_t(void* data) {
     glow_t* glow = (glow_t*)data;
-    glow->sector = &sectors[saveg_read32()];
+    glow->sector = &sectors[saveg_read_index(numsectors)];
     glow->type = saveg_read32();
     glow->count = saveg_read32();
     glow->minlight = saveg_read32();
@@ -794,7 +858,7 @@ static void saveg_write_fireflicker_t(void* data) {
 
 static void saveg_read_fireflicker_t(void* data) {
     fireflicker_t* ff = (fireflicker_t*)data;
-    ff->sector = &sectors[saveg_read32()];
+    ff->sector = &sectors[saveg_read_index(numsectors)];
     ff->count = saveg_read32();
     ff->special = saveg_read32();
 }
@@ -815,8 +879,8 @@ static void saveg_write_sequenceGlow_t(void* data) {
 
 static void saveg_read_sequenceGlow_t(void* data) {
     sequenceGlow_t* seq = (sequenceGlow_t*)data;
-    seq->sector = &sectors[saveg_read32()];
-    int pos = saveg_read32();
+    seq->sector = &sectors[saveg_read_index(numsectors)];
+    int pos = saveg_read_index(numsectors + 1);
     seq->headsector = pos > 0 ? &sectors[pos - 1] : NULL;
     seq->count = saveg_read32();
     seq->start = saveg_read32();
@@ -835,7 +899,7 @@ static void saveg_write_combine_t(void* data) {
 
 static void saveg_read_combine_t(void* data) {
     combine_t* combine = (combine_t*)data;
-    combine->sector = &sectors[saveg_read32()];
+    combine->sector = &sectors[saveg_read_index(numsectors)];
 }
 
 //
@@ -854,8 +918,8 @@ static void saveg_write_lightmorph_t(void* data) {
 
 static void saveg_read_lightmorph_t(void* data) {
     lightmorph_t* morph = (lightmorph_t*)data;
-    morph->dest = &lights[saveg_read32()];
-    morph->src = &lights[saveg_read32()];
+    morph->dest = &lights[saveg_read_index(numlights)];
+    morph->src = &lights[saveg_read_index(numlights)];
     morph->r = saveg_read32();
     morph->g = saveg_read32();
     morph->b = saveg_read32();
@@ -896,7 +960,7 @@ static void saveg_read_aimcamera_t(void* data) {
     int pl;
 
     cam->viewmobj = saveg_read_mobjindex();
-    pl = saveg_read32();
+    pl = saveg_read_index(MAXPLAYERS + 1);
     cam->activator = pl > 0 ? &players[pl - 1] : NULL;
 }
 
@@ -927,7 +991,7 @@ static void saveg_read_movecamera_t(void* data) {
     cam->slopex = saveg_read32();
     cam->slopey = saveg_read32();
     cam->slopez = saveg_read32();
-    pl = saveg_read32();
+    pl = saveg_read_index(MAXPLAYERS + 1);
     cam->player = pl > 0 ? &players[pl - 1] : NULL;
     cam->current = saveg_read32();
     cam->tic = saveg_read32();
@@ -1135,7 +1199,10 @@ static void saveg_write_header(char* description) {
     saveg_write8(leveltime & 0xff);
 }
 
-static void saveg_read_header(void) {
+static boolean saveg_read_header(boolean check) {
+    int skill, map, next;
+    char lumpname[9];
+    byte password[16];
     int i;
     int size;
     byte a, b, c;
@@ -1150,7 +1217,11 @@ static void saveg_read_header(void) {
         saveg_read8();
     }
 
-    size = saveg_read32() / sizeof(int);
+    size = saveg_read32();
+    if (size < 0 || (uint64_t)size > save_length) {
+        return false;
+    }
+    size /= (int)sizeof(int);
 
     // skip the thumbnail
     for (i = 0; i < size; i++) {
@@ -1158,12 +1229,26 @@ static void saveg_read_header(void) {
     }
 
     for (i = 0; i < 16; i++) {
-        passwordData[i] = saveg_read8();
+        password[i] = saveg_read8();
     }
 
-    gameskill = saveg_read8();
-    gamemap = saveg_read8();
-    nextmap = saveg_read8();
+    skill = saveg_read8();
+    map = saveg_read8();
+    next = saveg_read8();
+
+    SDL_snprintf(lumpname, sizeof(lumpname), "MAP%02d", map);
+    if (skill > sk_ultranightmare || W_CheckNumForName(lumpname) < 0) {
+        return false;
+    }
+
+    if (check) {
+        return true;    // nothing of the running game is touched
+    }
+
+    dmemcpy(passwordData, password, sizeof(password));
+    gameskill = skill;
+    gamemap = map;
+    nextmap = next;
 
     globalint = saveg_read16();
 
@@ -1176,7 +1261,7 @@ static void saveg_read_header(void) {
     totalsecret = saveg_read32();
 
     for (i = 0; i < MAXPLAYERS; i++) {
-        playeringame[i] = saveg_read8();
+        playeringame[i] = saveg_read8() != 0;
     }
 
     // get the times
@@ -1185,6 +1270,8 @@ static void saveg_read_header(void) {
     c = saveg_read8();
 
     leveltime = (a << 16) + (b << 8) + c;
+
+    return true;
 }
 
 //------------------------------------------------------------------------
@@ -1240,6 +1327,38 @@ boolean P_WriteSaveGame(char* description, int slot) {
 }
 
 //
+// saveg_check_buffer
+// The mark at the very end: a file cut short is seen before anything of the running game is touched
+//
+
+static boolean saveg_check_buffer(void) {
+    return save_length >= 4 && savebuffer[save_length - 4] == (SAVEGAME_EOF & 0xff)
+        && savebuffer[save_length - 3] == ((SAVEGAME_EOF >> 8) & 0xff)
+        && savebuffer[save_length - 2] == ((SAVEGAME_EOF >> 16) & 0xff);
+}
+
+//
+// P_CheckSaveGame
+// Whether the file is there, whole, and of a map this game has. Changes nothing of the running game
+//
+
+boolean P_CheckSaveGame(const char* name) {
+    boolean ok;
+    int len = M_ReadFile((char*)name, &savebuffer);
+
+    if (len < 0) {
+        return false;
+    }
+
+    save_length = len;
+    save_offset = 0;
+    ok = saveg_check_buffer() && saveg_read_header(true);
+    Z_Free(savebuffer);
+
+    return ok;
+}
+
+//
 // P_ReadSaveGame
 //
 
@@ -1252,20 +1371,43 @@ boolean P_ReadSaveGame(char* name) {
     save_length = len;
     save_offset = 0;
 
-    saveg_read_header();
+    save_damaged = false;
+
+    if (!saveg_check_buffer() || !saveg_read_header(false)) {
+        Z_Free(savebuffer);
+        return false;
+    }
 
     // load a base level
     G_InitNew(gameskill, gamemap);
     G_DoLoadLevel();
 
     P_UnArchiveMobjs();
-    P_UnArchivePlayers();
-    P_UnArchiveWorld();
-    P_UnArchiveSpecials();
-    P_UnArchiveMacros();
+    if (!save_damaged) {
+        P_UnArchivePlayers();
+    }
+    if (!save_damaged) {
+        P_UnArchiveWorld();
+    }
+    if (!save_damaged) {
+        P_UnArchiveSpecials();
+    }
+    if (!save_damaged) {
+        P_UnArchiveMacros();
+    }
 
-    if (!saveg_read_marker(SAVEGAME_EOF)) {
-        I_Error("Bad savegame");
+    if (save_damaged || !saveg_read_marker(SAVEGAME_EOF) || !players[consoleplayer].mo
+        || players[consoleplayer].mo->player != &players[consoleplayer]) {
+        // damaged: G_DoLoadGame starts the level anew instead of a half of the saved one (it was the end of the program)
+        Z_Free(savebuffer);
+        CON_Warnf("P_ReadSaveGame: damaged savegame\n");
+        for (int i = 0; i < MAXPLAYERS; i++) {
+            playeringame[i] = i == consoleplayer;
+            players[i].playerstate = PST_REBORN;
+            players[i].mo = NULL;
+        }
+        G_InitNew(gameskill, gamemap);
+        return false;
     }
 
     Z_Free(savebuffer);
@@ -1439,8 +1581,8 @@ void P_UnArchiveWorld(void) {
     for (i = 0, sec = sectors; i < numsectors; i++, sec++) {
         sec->floorheight = INT2F(saveg_read16());
         sec->ceilingheight = INT2F(saveg_read16());
-        sec->floorpic = saveg_read16();
-        sec->ceilingpic = saveg_read16();
+        sec->floorpic = saveg_read_texture();
+        sec->ceilingpic = saveg_read_texture();
         sec->special = saveg_read16();
         sec->tag = saveg_read16();
         sec->flags = saveg_read16();
@@ -1451,7 +1593,13 @@ void P_UnArchiveWorld(void) {
         saveg_set_mobjtarget(&sec->soundtarget, saveg_read_mobjindex());
 
         for (j = 0; j < 5; j++) {
-            sec->colors[j] = saveg_read16();
+            int light = (word)saveg_read16();
+
+            if (light >= numlights) {
+                save_damaged = true;
+                light = 0;
+            }
+            sec->colors[j] = light;
         }
 
         sec->specialdata = 0;
@@ -1472,9 +1620,9 @@ void P_UnArchiveWorld(void) {
             si = &sides[li->sidenum[j]];
             si->textureoffset = INT2F(saveg_read16());
             si->rowoffset = INT2F(saveg_read16());
-            si->toptexture = saveg_read16();
-            si->bottomtexture = saveg_read16();
-            si->midtexture = saveg_read16();
+            si->toptexture = saveg_read_texture();
+            si->bottomtexture = saveg_read_texture();
+            si->midtexture = saveg_read_texture();
         }
     }
 
@@ -1543,9 +1691,13 @@ void P_UnArchiveMobjs(void) {
 
         saveg_read_mobj_t(mobj);
 
-        if (!saveg_read_marker(SAVEGAME_MOBJ))
-            I_Error("P_UnArchiveMobjs: Mobj read is inconsistent\nfile offset: %i\nmobj count: %i",
-                save_offset, savegmobjnum);
+        if (!saveg_read_marker(SAVEGAME_MOBJ)) {
+            CON_Warnf("P_UnArchiveMobjs: Mobj read is inconsistent (%i of %i)\n", i, savegmobjnum);
+            save_damaged = true;
+        }
+        if (save_damaged) {
+            return;    // this one isn't linked yet
+        }
 
         P_SetThingPosition(mobj);
         P_LinkMobj(mobj);
@@ -1814,13 +1966,20 @@ void P_UnArchiveSpecials(void) {
         }
 
         if (tclass > tc_endthinkers) {
-            I_Error("P_UnarchiveSpecials: Unknown tclass %i in savegame", tclass);
+            CON_Warnf("P_UnarchiveSpecials: Unknown tclass %i in savegame\n", tclass);
+            save_damaged = true;
+            return;
         }
 
         for (i = 0; saveg_specials[i].type != tc_endthinkers; i++) {
             if (tclass == saveg_specials[i].type) {
                 thinker = Z_Malloc(saveg_specials[i].structsize, PU_LEVEL, NULL);
                 saveg_specials[i].readfunc(thinker);
+                if (save_damaged || save_offset > save_length) {
+                    save_damaged = true;
+                    Z_Free(thinker);
+                    return;
+                }
 
                 ((thinker_t*)thinker)->function.acp1 = (actionf_p1)saveg_specials[i].function;
                 P_AddThinker(thinker);
@@ -1856,6 +2015,17 @@ void P_UnArchiveSpecials(void) {
                     if (specialthinker) {
                         macrothinker = (thinker_t*)thinker;
                     }
+                }
+
+                // what it works on was being removed when the game was saved, or the file is damaged
+                if ((tclass == tc_fade && !((mobjfade_t*)thinker)->mobj)
+                    || (tclass == tc_exp && !((mobjexp_t*)thinker)->mobj)
+                    || (tclass == tc_aimcam && !((aimcamera_t*)thinker)->activator)
+                    || (tclass == tc_movecam && !((movecamera_t*)thinker)->player)) {
+                    if (macrothinker == (thinker_t*)thinker) {
+                        macrothinker = NULL;
+                    }
+                    P_RemoveThinker(thinker);
                 }
 
                 break;
@@ -1921,6 +2091,13 @@ void P_UnArchiveMacros(void) {
     current = saveg_read16();
     mobjmacro = saveg_read_mobjindex();
     taglistidx = saveg_read16();
+
+    if (macroid < 0 || macroid >= macros.macrocount || current < 0 || current > macros.def[macroid].count
+        || taglistidx < 0 || taglistidx >= MAXQUEUELIST) {
+        save_damaged = true;
+        macro = NULL;
+        return;
+    }
 
     macro = &macros.def[macroid];
     nextmacro = &macro->data[current];

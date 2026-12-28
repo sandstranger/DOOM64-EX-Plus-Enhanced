@@ -151,7 +151,8 @@ void G_ExecuteFile(char* name) {
 	len = ftell(fh);
 	fseek(fh, 0, SEEK_SET);
 	buff = Z_Malloc(len + 1, PU_STATIC, NULL);
-	fread(buff, 1, len, fh);
+	len = (int)fread(buff, 1, len, fh);
+	fclose(fh);
 	buff[len] = 0;
 	G_ExecuteMultipleCommands(buff);
 	Z_Free(buff);
