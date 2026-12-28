@@ -171,12 +171,12 @@ static int SC_SetData(void* data, const scdatatable_t* table) {
 			switch (table[i].type) {
 			case 's':
 				name = sc_parser.getstring();
-				dstrncpy((char*)pointer, name, dstrlen(name));
+				SDL_strlcpy((char*)pointer, name, 9);	// (every string of these tables is the name of a lump: char[9])
 				break;
 			case 'S':
 				name = sc_parser.getstring();
 				dstrupr(name);
-				dstrncpy((char*)pointer, name, dstrlen(name));
+				SDL_strlcpy((char*)pointer, name, 9);
 				break;
 			case 'i':
 				*(int*)pointer = sc_parser.getint();
@@ -224,7 +224,7 @@ static int SC_Find(boolean forceupper) {
 	boolean havetoken = false;
 	boolean string = false;
 
-	dmemset(sc_parser.token, 0, 256);
+	dmemset(sc_parser.token, 0, sizeof(sc_parser.token));
 
 	while (sc_parser.readtokens()) {
 		c = sc_parser.fgetchar();
@@ -278,7 +278,7 @@ static int SC_Find(boolean forceupper) {
 					}
 
 					havetoken = true;
-					sc_parser.token[i++] =
+					if (i < (int)sizeof(sc_parser.token) - 1) sc_parser.token[i++] =
 						forceupper ? SDL_toupper(c) : c;
 				}
 				else if (havetoken) {
@@ -288,7 +288,7 @@ static int SC_Find(boolean forceupper) {
 			else {
 				if (c >= ' ' && c != '"') {
 					havetoken = true;
-					sc_parser.token[i++] =
+					if (i < (int)sizeof(sc_parser.token) - 1) sc_parser.token[i++] =
 						forceupper ? SDL_toupper(c) : c;
 				}
 			}
@@ -299,7 +299,7 @@ static int SC_Find(boolean forceupper) {
 			sc_parser.rowpos = 1;
 			comment = false;
 			if (string) {
-				sc_parser.token[i++] = c;
+				if (i < (int)sizeof(sc_parser.token) - 1) sc_parser.token[i++] = c;
 			}
 		}
 	}

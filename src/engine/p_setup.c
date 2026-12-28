@@ -1140,7 +1140,7 @@ static void P_InitSkyDef(void) {
 			dmemset(&sky, 0, sizeof(skydef_t));
 
 			sc_parser.find(false);
-			dstrncpy(sky.flat, sc_parser.token, dstrlen(sc_parser.token));
+			SDL_strlcpy(sky.flat, sc_parser.token, sizeof(sky.flat));
 
 			sc_parser.compare("{");  // must expect open bracket
 

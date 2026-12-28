@@ -105,7 +105,7 @@ static void P_InitAnimdef(void) {
 			dmemset(&anim, 0, sizeof(animdef_t));
 
 			sc_parser.find(false);
-			dstrncpy(anim.name, sc_parser.token, dstrlen(sc_parser.token));
+			SDL_strlcpy(anim.name, sc_parser.token, sizeof(anim.name));
 
 			sc_parser.compare("{");  // must expect open bracket
 

@@ -29,7 +29,9 @@
 
 static int              f_alpha = 0;
 static int              fInterFadeOut = false;
-static char             fInterString[16][32];
+#define INTER_LINES		128		// was 16 lines of 32: the text of a map pack wrote behind them
+#define INTER_CHARS		128
+static char             fInterString[INTER_LINES + 1][INTER_CHARS];	// (the last line stays empty: the end)
 static boolean          fInterDone = false;
 static int              fInterAlpha = 0;
 static int              fInterSlot = 0;
@@ -57,7 +59,7 @@ void IN_Start(void) {
 	f_alpha = 0;
 	fcluster = NULL;
 
-	dmemset(fInterString, 0, 16 * 32);
+	dmemset(fInterString, 0, sizeof(fInterString));
 
 	fcluster = P_GetCluster(nextmap);
 
@@ -74,7 +76,7 @@ void IN_Start(void) {
 	i = 0;
 
 	// setup intermission text
-	while (k < dstrlen(fcluster->text)) {
+	while (i < INTER_LINES && fcluster->text[k]) {
 		char c = fcluster->text[k++];
 
 		if (c == '\n') {
@@ -86,7 +88,7 @@ void IN_Start(void) {
 			i++;
 			continue;
 		}
-		else {
+		else if (j < INTER_CHARS - 1) {
 			fInterString[i][j++] = c;
 		}
 	}

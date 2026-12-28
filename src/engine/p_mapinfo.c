@@ -528,6 +528,11 @@ const char* P_MapInfoLexerParseStrAfterEq(mapinfo_lexer* mapinfo_lexer,
     CON_Warnf("%s:%d:%d: %s requires string\n", mapinfo_lexer->filename, mapinfo_string_after_value.line, mapinfo_string_after_value.column, key);
     return "";
 }
+// a string of a map pack into a field of cap bytes: cut when it is longer
+static void P_MapInfoCopyString(char* dest, const char* src, size_t cap) {
+    SDL_strlcpy(dest, src ? src : "", cap);
+}
+
 static void P_MapInfoLexerParseStringList(mapinfo_lexer* mapinfo_lexer, char* outBuf, size_t outCap) {
     outBuf[0] = 0;
     for (;;) {
@@ -537,8 +542,8 @@ static void P_MapInfoLexerParseStringList(mapinfo_lexer* mapinfo_lexer, char* ou
             break;
         }
         const char* s = LOC_ExpandIfVar(string_v.mapinfo_string_value);
-        if (outBuf[0]) strncat(outBuf, "\n", outCap);
-        strncat(outBuf, s, outCap);
+        if (outBuf[0]) SDL_strlcat(outBuf, "\n", outCap);
+        SDL_strlcat(outBuf, s, outCap);
 
         if (!P_MapInfoLexerAccept(mapinfo_lexer, MI_COMMA))
             break;
@@ -585,10 +590,10 @@ static void P_MapInfoLexerParseMapBlock(mapinfo_lexer* mapinfo_lexer,
 
     if (title && *title) {
         const char* t = LOC_ExpandIfVar(title);     // <--- expand $map_name_xx
-        dstrncpy(mapdef.mapname, t, dstrlen(t));
+        P_MapInfoCopyString(mapdef.mapname, t, sizeof(mapdef.mapname));
     }
     else if (lumpName && *lumpName) {
-        dstrncpy(mapdef.mapname, lumpName, dstrlen(lumpName));
+        P_MapInfoCopyString(mapdef.mapname, lumpName, sizeof(mapdef.mapname));
     }
 
     for (;;) {
@@ -682,6 +687,12 @@ static void P_MapInfoLexerParseMapBlock(mapinfo_lexer* mapinfo_lexer,
         }
     }
 
+    // The level loads the lump MAPnn of its number and exits lead to these numbers. A pack may give a map another
+    // levelnum (Mzansi: MAP00 is 1, MAP03 is 10): levels 0 and 3 were not found and the player was back in the main menu.
+    if (lumpName && !SDL_strncasecmp(lumpName, "map", 3) && lumpName[3] >= '0' && lumpName[3] <= '9') {
+        mapdef.mapid = SDL_atoi(lumpName + 3);
+    }
+
     mapdefs = Z_Realloc(mapdefs, sizeof(mapdef_t) * ++nummapdef, PU_STATIC, 0);
     dmemcpy(&mapdefs[nummapdef - 1], &mapdef, sizeof(mapdef_t));
 }
@@ -709,7 +720,7 @@ static void P_MapInfoLexerParseClusterBlock(mapinfo_lexer* mapinfo_lexer, int id
 
         if (!dstricmp(mapinfo_cluster_value.mapinfo_string_value, "pic")) {
             const char* v = P_MapInfoLexerParseStrAfterEq(mapinfo_lexer, "pic");
-            dstrncpy(c.pic, v, dstrlen(v));
+            P_MapInfoCopyString(c.pic, v, sizeof(c.pic));
 
             continue;
         }
@@ -746,7 +757,7 @@ static void P_MapInfoLexerParseClusterBlock(mapinfo_lexer* mapinfo_lexer, int id
             P_MapInfoLexerExpect(mapinfo_lexer, MI_EQUALS, "'='");
             P_MapInfoLexerParseStringList(mapinfo_lexer, tmp, sizeof(tmp));
             c.enteronly = true;
-            dstrncpy(c.text, tmp, dstrlen(tmp));
+            P_MapInfoCopyString(c.text, tmp, sizeof(c.text));
 
             continue;
         }
@@ -755,7 +766,7 @@ static void P_MapInfoLexerParseClusterBlock(mapinfo_lexer* mapinfo_lexer, int id
             dmemset(tmp, 0, sizeof(tmp));
             P_MapInfoLexerExpect(mapinfo_lexer, MI_EQUALS, "'='");
             P_MapInfoLexerParseStringList(mapinfo_lexer, tmp, sizeof(tmp));
-            dstrncpy(c.text, tmp, dstrlen(tmp));
+            P_MapInfoCopyString(c.text, tmp, sizeof(c.text));
 
             continue;
         }

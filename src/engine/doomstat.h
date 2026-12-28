@@ -180,7 +180,7 @@ typedef struct {
 	int       pic_y;
 	boolean    nointermission;
 	boolean    scrolltextend;
-	char        text[512];
+	char        text[4096];		// as much as P_MapInfoLexerParseClusterBlock reads
 	char        pic[9];
 } clusterdef_t;
 

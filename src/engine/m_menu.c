@@ -3151,7 +3151,13 @@ void M_Features(int choice) {
 }
 
 void M_DrawFeaturesMenu(void) {
+	static mapdef_t nomap;
 	mapdef_t* map = P_GetMapInfo(levelwarp + 1);
+
+	if (!map) {	// a map pack without this level in its MAPINFO
+		map = &nomap;
+		nomap.mapid = levelwarp + 1;
+	}
 
 	/*Warp To Level*/
 	char levelDisplay[64];
