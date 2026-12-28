@@ -1025,7 +1025,7 @@ void P_DamageMobj(mobj_t* target, mobj_t* inflictor, mobj_t* source, int damage)
 	player_t* player;
 	fixed_t     thrust;
 
-	if (!(target->flags & MF_SHOOTABLE)) {
+	if (!(target->flags & MF_SHOOTABLE) || target->mobjfunc == P_SafeRemoveMobj) {
 		return;    // shouldn't happen...
 	}
 

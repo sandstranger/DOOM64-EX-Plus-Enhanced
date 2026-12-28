@@ -804,7 +804,7 @@ static void P_AlertTaggedMobj(mobj_t* activator, int tid) {
 
 	for (mo = mobjhead.next; mo != &mobjhead; mo = mo->next) {
 		// not matching the tid
-		if (mo->tid != tid) {
+		if (mo->tid != tid || mo->mobjfunc == P_SafeRemoveMobj) {
 			continue;
 		}
 

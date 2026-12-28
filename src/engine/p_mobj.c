@@ -63,6 +63,10 @@ CVAR(m_brutal, 0);
 boolean P_SetMobjState(mobj_t* mobj, statenum_t state) {
 	state_t* st;
 
+	if (mobj->mobjfunc == P_SafeRemoveMobj) {	// removed, only waiting for its references: it does not come back
+		return false;
+	}
+
 	do {
 		if (!mobj->state || state == S_NULL) {
 			mobj->state = (state_t*)S_NULL;
@@ -755,6 +759,12 @@ void P_SafeRemoveMobj(mobj_t* mobj) {
 //
 
 void P_RemoveMobj(mobj_t* mobj) {
+	// A removed thing stays in the list of things as long as something refers to it, and a line can find it there by its tid
+	// once more (faded out twice, alerted): unlinked a second time it broke the lists of the map, which then led into freed memory
+	if (mobj->mobjfunc == P_SafeRemoveMobj) {
+		return;
+	}
+
 	if (respawnspecials
 		&& ((mobj->flags & MF_SPECIAL)
 			&& !(mobj->flags & MF_DROPPED)
@@ -1028,7 +1038,7 @@ int EV_FadeOutMobj(line_t* line) {
 	for (mo = mobjhead.next; mo != &mobjhead; mo = mo->next) {
 		// not matching the tid
 
-		if (mo->tid != line->tag) {
+		if (mo->tid != line->tag || mo->mobjfunc == P_SafeRemoveMobj) {
 			continue;
 		}
 

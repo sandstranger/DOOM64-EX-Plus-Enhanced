@@ -570,6 +570,10 @@ boolean P_TeleportMove(mobj_t* thing, fixed_t x, fixed_t y)
     subsector_t* newsubsec;
     fixed_t bbox[4];
 
+    // removed and only waiting for its references: linked into the map again it would stay there after its memory is freed
+    if (thing->mobjfunc == P_SafeRemoveMobj)
+        return false;
+
     tmthing = thing;
     tmflags = thing->flags;
     tmx = x; tmy = y;

@@ -915,7 +915,7 @@ void A_OnDeathTrigger(mobj_t* mo)
 
 	for (mo2 = mobjhead.next; mo2 != &mobjhead; mo2 = mo2->next)
 	{
-		if ((mo2->tid == mo->tid) && (mo2->health > 0))
+		if ((mo2->tid == mo->tid) && (mo2->health > 0) && mo2->mobjfunc != P_SafeRemoveMobj)
 		{
 			return;
 		}
