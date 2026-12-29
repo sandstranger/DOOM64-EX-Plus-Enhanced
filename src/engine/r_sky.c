@@ -26,6 +26,7 @@
 #include "doomstat.h"
 #include "r_lights.h"
 #include "r_sky.h"
+#include "i_system.h"
 #include "w_wad.h"
 #include "m_random.h"
 #include "sounds.h"
@@ -407,6 +408,7 @@ static void R_BuildCloudAlphaTexture(int lumpNum)
         dglGenTextures(1, &gCloudAlphaTex);
     }
     dglBindTexture(GL_TEXTURE_2D, gCloudAlphaTex);
+    curgfx = -1;
 #ifdef DOOM64_ASTC
     if (!(GL_AstcActive() && GL_AstcUpload(dst, w, h, 4, GLASTC_GFX, 0, NULL)))
 #endif
@@ -947,8 +949,10 @@ static void R_DrawClouds(void) {
     dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)r_skyFilter.value == 0 ? GL_LINEAR : GL_NEAREST);
 
     R_BuildCloudAlphaTexture(skypicnum);
-    if (gCloudAlphaTex)
+    if (gCloudAlphaTex) {
         dglBindTexture(GL_TEXTURE_2D, gCloudAlphaTex);
+        curgfx = -1;	// (the same picture as the sky's background is not bound now)
+    }
 
     pos = (TRUEANGLES(viewangle) / 360.0f) * 2.0f;
 
@@ -1395,8 +1399,13 @@ static rcolor firetexture[FIRESKY_WIDTH * FIRESKY_HEIGHT];
 void R_InitFire(void) {
     int i;
 
-    int fireLump = W_GetNumForName("FIRE") - g_start;
+    // FIRE itself: g_start, once the first of the pictures, is always -1 now, and the picture after FIRE was taken
+    // for it. In the map pack Mzansi that's its mountains: the fire was drawn into a corner of them.
+    int fireLump = W_GetNumForName("FIRE");
     fireLumpGfxId = GL_GetGfxIdForLump(fireLump);
+    if (fireLumpGfxId < 0) {
+        I_Error("R_InitFire: FIRE is not a PNG picture");
+    }
     dmemset(&firePal16, 0, sizeof(dPalette_t) * 256);
     for (i = 0; i < 16; i++) {
         firePal16[i].r = 16 * i;
@@ -1405,7 +1414,7 @@ void R_InitFire(void) {
         firePal16[i].a = 0xff;
     }
 
-    fireBuffer = I_PNGReadData(g_start + fireLump,
+    fireBuffer = I_PNGReadData(fireLump,
         true, true, false, 0, 0, 0, 0);
 
     for (i = 0; i < 4096; i++) {
@@ -1455,6 +1464,7 @@ static void R_DrawFire(void) {
     }
 
     dglBindTexture(GL_TEXTURE_2D, gfxptr[fireLumpGfxId]);
+    curgfx = fireLumpGfxId;	// (or the next picture, if it was the last one before, would not be bound)
     GL_CheckFillMode();
     dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)r_skyFilter.value == 0 ? GL_LINEAR : GL_NEAREST);
     dglTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)r_skyFilter.value == 0 ? GL_LINEAR : GL_NEAREST);
