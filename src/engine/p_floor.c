@@ -207,7 +207,7 @@ int EV_DoFloor(line_t* line, floor_e floortype, fixed_t speed) {
 
 		// new floor thinker
 		rtn = 1;
-		floor = Z_Malloc(sizeof(*floor), PU_LEVSPEC, 0);
+		floor = Z_Calloc(sizeof(*floor), PU_LEVSPEC, 0);
 		P_AddThinker(&floor->thinker);
 		sec->specialdata = floor;
 		// Midway assumed that ceiling->instant is true only if the
@@ -397,7 +397,7 @@ int EV_BuildStairs(line_t* line, stair_e type) {
 		rtn = 1;
 
 		// new floor thinker
-		floor = Z_Malloc(sizeof(*floor), PU_LEVSPEC, 0);
+		floor = Z_Calloc(sizeof(*floor), PU_LEVSPEC, 0);
 		P_AddThinker(&floor->thinker);
 
 		sec->specialdata = floor;
@@ -459,7 +459,7 @@ int EV_BuildStairs(line_t* line, stair_e type) {
 				sec = tsec;
 				secnum = newsecnum;
 
-				floor = Z_Malloc(sizeof(*floor), PU_LEVSPEC, 0);
+				floor = Z_Calloc(sizeof(*floor), PU_LEVSPEC, 0);
 				P_AddThinker(&floor->thinker);
 
 				sec->specialdata = floor;
@@ -569,7 +569,7 @@ int EV_SplitSector(line_t* line, boolean sync) {
 		}
 
 		rtn = 1;
-		split = Z_Malloc(sizeof(*split), PU_LEVSPEC, 0);
+		split = Z_Calloc(sizeof(*split), PU_LEVSPEC, 0);
 		P_AddThinker(&split->thinker);
 		sec->specialdata = split;
 

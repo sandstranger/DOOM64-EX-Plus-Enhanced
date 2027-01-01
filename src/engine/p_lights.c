@@ -66,7 +66,7 @@ void T_FireFlicker(fireflicker_t* flick) {
 void P_SpawnFireFlicker(sector_t* sector) {
 	fireflicker_t* flick;
 
-	flick = Z_Malloc(sizeof(*flick), PU_LEVSPEC, 0);
+	flick = Z_Calloc(sizeof(*flick), PU_LEVSPEC, 0);
 
 	P_AddThinker(&flick->thinker);
 
@@ -121,7 +121,7 @@ void P_SpawnLightFlash(sector_t* sector) {
 	{
 		lightflash_t* flash;
 
-		flash = Z_Malloc(sizeof(*flash), PU_LEVSPEC, 0);
+		flash = Z_Calloc(sizeof(*flash), PU_LEVSPEC, 0);
 
 		P_AddThinker(&flash->thinker);
 
@@ -181,7 +181,7 @@ void P_SpawnStrobeFlash(sector_t* sector, int speed) {
 	{
 		strobe_t* flash;
 
-		flash = Z_Malloc(sizeof(*flash), PU_LEVSPEC, 0);
+		flash = Z_Calloc(sizeof(*flash), PU_LEVSPEC, 0);
 		P_AddThinker(&flash->thinker);
 		flash->thinker.function.acp1 = (actionf_p1)T_StrobeFlash;
 		flash->sector = sector;
@@ -203,7 +203,7 @@ void P_SpawnStrobeAltFlash(sector_t* sector, int speed) {      // 0x80015C44
 	{
 		strobe_t* flash;
 
-		flash = Z_Malloc(sizeof(*flash), PU_LEVSPEC, 0);
+		flash = Z_Calloc(sizeof(*flash), PU_LEVSPEC, 0);
 		P_AddThinker(&flash->thinker);
 		flash->thinker.function.acp1 = (actionf_p1)T_StrobeFlash;
 		flash->sector = sector;
@@ -302,7 +302,7 @@ void P_SpawnGlowingLight(sector_t* sector, byte type) {
 	{
 		glow_t* g;
 
-		g = Z_Malloc(sizeof(*g), PU_LEVSPEC, 0);
+		g = Z_Calloc(sizeof(*g), PU_LEVSPEC, 0);
 
 		P_AddThinker(&g->thinker);
 		g->count = 2;
@@ -443,7 +443,7 @@ void P_SpawnSequenceLight(sector_t* sector, boolean first) {
 		}
 	}
 
-	seq = Z_Malloc(sizeof(*seq), PU_LEVSPEC, 0);
+	seq = Z_Calloc(sizeof(*seq), PU_LEVSPEC, 0);
 	P_AddThinker(&seq->thinker);
 	seq->thinker.function.acp1 = (actionf_p1)T_Sequence;
 	seq->sector = sector;
@@ -519,7 +519,7 @@ void P_CombineLightSpecials(sector_t* sector) {
 			continue;
 		}
 
-		combine = Z_Malloc(sizeof(*combine), PU_LEVSPEC, 0);
+		combine = Z_Calloc(sizeof(*combine), PU_LEVSPEC, 0);
 
 		P_AddThinker(&combine->thinker);
 
@@ -570,7 +570,7 @@ void T_LightMorph(lightmorph_t* lt) {
 void P_UpdateLightThinker(light_t* destlight, light_t* srclight) {
 	lightmorph_t* lt;
 
-	lt = Z_Malloc(sizeof(*lt), PU_LEVSPEC, 0);
+	lt = Z_Calloc(sizeof(*lt), PU_LEVSPEC, 0);
 	P_AddThinker(&lt->thinker);
 	lt->thinker.function.acp1 = (actionf_p1)T_LightMorph;
 
@@ -698,7 +698,7 @@ void T_FadeInBrightness(fadebright_t* fb) {
 void P_FadeInBrightness(void) {
 	fadebright_t* fb;
 
-	fb = Z_Malloc(sizeof(*fb), PU_LEVSPEC, 0);
+	fb = Z_Calloc(sizeof(*fb), PU_LEVSPEC, 0);
 	P_AddThinker(&fb->thinker);
 	fb->thinker.function.acp1 = (actionf_p1)T_FadeInBrightness;
 	fb->factor = 0;

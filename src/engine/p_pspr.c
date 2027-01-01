@@ -1146,7 +1146,7 @@ void A_FireLaser(player_t* player, pspdef_t* psp) {
 		P_LineAttack(mobj, angleoffs, LASERRANGE, slope, damage);
 
 		// setup laser
-		laser[i] = Z_Malloc(sizeof(*laser[i]), PU_LEVSPEC, 0);
+		laser[i] = Z_Calloc(sizeof(*laser[i]), PU_LEVSPEC, 0);
 
 		// setup laser head point
 		laser[i]->x1 = mobj->x + FixedMul(LASERDISTANCE, dcos(mobj->angle));
@@ -1182,7 +1182,7 @@ void A_FireLaser(player_t* player, pspdef_t* psp) {
 
 		P_LaserCrossBSP(numnodes - 1, laser[i]);
 
-		laserthinker[i] = Z_Malloc(sizeof(*laserthinker[i]), PU_LEVSPEC, 0);
+		laserthinker[i] = Z_Calloc(sizeof(*laserthinker[i]), PU_LEVSPEC, 0);
 		P_AddThinker(&laserthinker[i]->thinker);
 
 		laserthinker[i]->thinker.function.acp1 = (actionf_p1)T_LaserThinker;
@@ -1345,7 +1345,7 @@ void A_SpiderFireLaser(mobj_t* actor)
 		P_LineAttack(actor, fireangle, LASERRANGE, slope, damage);
 
 		// ---- LASER VISUEL ----
-		laser[i] = Z_Malloc(sizeof(*laser[i]), PU_LEVSPEC, 0);
+		laser[i] = Z_Calloc(sizeof(*laser[i]), PU_LEVSPEC, 0);
 
 		// head point coh�rent avec angle
 		laser[i]->x1 = actor->x + FixedMul(LASERDISTANCE, dcos(fireangle));
@@ -1377,7 +1377,7 @@ void A_SpiderFireLaser(mobj_t* actor)
 
 		P_LaserCrossBSP(numnodes - 1, laser[i]);
 
-		laserthinker[i] = Z_Malloc(sizeof(*laserthinker[i]), PU_LEVSPEC, 0);
+		laserthinker[i] = Z_Calloc(sizeof(*laserthinker[i]), PU_LEVSPEC, 0);
 		P_AddThinker(&laserthinker[i]->thinker);
 
 		laserthinker[i]->thinker.function.acp1 = (actionf_p1)T_LaserThinker;

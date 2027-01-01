@@ -423,7 +423,7 @@ void GL_BindWorldTexture(int texnum, int* width, int* height) {
     } while (0)
 
 	/* StevenSYS: Fixes old saves crashing the game, however the textures will be incorrect */
-	if (texnum > sizeof(dtexture*) * numtextures) {
+	if (texnum < 0 || texnum >= numtextures) {	// (sizeof(pointer) * numtextures let through eight times as many)
 		return;
 	}
 

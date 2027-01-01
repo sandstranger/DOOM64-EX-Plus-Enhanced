@@ -1973,7 +1973,7 @@ void P_UnArchiveSpecials(void) {
 
         for (i = 0; saveg_specials[i].type != tc_endthinkers; i++) {
             if (tclass == saveg_specials[i].type) {
-                thinker = Z_Malloc(saveg_specials[i].structsize, PU_LEVEL, NULL);
+                thinker = Z_Calloc(saveg_specials[i].structsize, PU_LEVEL, NULL);
                 saveg_specials[i].readfunc(thinker);
                 if (save_damaged || save_offset > save_length) {
                     save_damaged = true;

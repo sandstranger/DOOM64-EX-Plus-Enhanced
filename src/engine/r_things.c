@@ -929,6 +929,7 @@ void R_DrawPSprite(pspdef_t* psp, sector_t* sector, player_t* player) {
 		float f[4];
 
 		f[0] = f[1] = f[2] = ((float)sector->lightlevel / 255.0f);
+		f[3] = 1.0f;	// (the alpha comes from the texture, dglTexCombReplaceAlpha; an unset one made the same colour look new at every draw)
 
 		dglTexCombColorf(GL_TEXTURE0_ARB, f, GL_ADD);
 

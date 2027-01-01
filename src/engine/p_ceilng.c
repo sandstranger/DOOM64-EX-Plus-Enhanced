@@ -146,7 +146,8 @@ int EV_DoCeiling(line_t* line, ceiling_e type, fixed_t speed) {
 
 		// new door thinker
 		rtn = 1;
-		ceiling = Z_Malloc(sizeof(*ceiling), PU_LEVSPEC, 0);
+		// (zeroed, as every moving thing: a field its kind does not set went into the saves and, for the stairs, chose at random if they crush)
+		ceiling = Z_Calloc(sizeof(*ceiling), PU_LEVSPEC, 0);
 		P_AddThinker(&ceiling->thinker);
 		sec->specialdata = ceiling;
 		ceiling->thinker.function.acp1 = (actionf_p1)T_MoveCeiling;

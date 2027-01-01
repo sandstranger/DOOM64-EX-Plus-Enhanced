@@ -184,6 +184,11 @@ void P_InitPicAnims(void) {
 
 			textureptr[lump] = (dtexture*)Z_Realloc(textureptr[lump],
 				animdefs[i].frames * sizeof(dtexture), PU_STATIC, 0);
+
+			// the other palettes are not loaded yet: what the allocator left there was taken for texture names
+			for (int j = 1; j < animdefs[i].frames; j++) {
+				textureptr[lump][j] = 0;
+			}
 		}
 	}
 }
@@ -753,7 +758,7 @@ void T_CountdownTimer(delay_t* timer) {
 void P_SpawnDelayTimer(line_t* line, void (*func)(void)) {
 	delay_t* timer;
 
-	timer = Z_Malloc(sizeof(*timer), PU_LEVSPEC, 0);
+	timer = Z_Calloc(sizeof(*timer), PU_LEVSPEC, 0);
 	P_AddThinker(&timer->thinker);
 	timer->thinker.function.acp1 = (actionf_p1)T_CountdownTimer;
 	timer->tics = line->tag;
@@ -785,7 +790,7 @@ void T_Quake(quake_t* quake) { // 0x8000EDE8
 static void P_SpawnQuake(int tics) {
 	quake_t* quake;
 
-	quake = Z_Malloc(sizeof(*quake), PU_LEVSPEC, 0);
+	quake = Z_Calloc(sizeof(*quake), PU_LEVSPEC, 0);
 	P_AddThinker(&quake->thinker);
 	quake->thinker.function.acp1 = (actionf_p1)T_Quake;
     quake->tics = tics;
@@ -915,7 +920,7 @@ int P_SetAimCamera(player_t* player, line_t* line, boolean aim) {
 
 		mo->angle = R_PointToAngle2(mo->x, mo->y, player->mo->x, player->mo->y);
 
-		camera = Z_Malloc(sizeof(*camera), PU_LEVSPEC, 0);
+		camera = Z_Calloc(sizeof(*camera), PU_LEVSPEC, 0);
 		P_AddThinker(&camera->thinker);
 		camera->thinker.function.acp1 = (actionf_p1)T_LookAtCamera;
 		camera->viewmobj = mo;
@@ -1015,7 +1020,7 @@ void P_SetMovingCamera(player_t* player, line_t* line) {
 		return;
 	}
 
-	camera = Z_Malloc(sizeof(*camera), PU_LEVSPEC, 0);
+	camera = Z_Calloc(sizeof(*camera), PU_LEVSPEC, 0);
 	P_AddThinker(&camera->thinker);
 	camera->thinker.function.acp1 = (actionf_p1)T_MovingCamera;
 
